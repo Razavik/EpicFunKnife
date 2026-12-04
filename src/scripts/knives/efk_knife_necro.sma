@@ -147,7 +147,7 @@ new const SOUND_SOUL[] = "next21_efk/soul_pulse.wav"
 #define HYDRA_LASER_RANGE	2500.0
 #define FOLLOW_TAP_TIME	0.3
 #define ZERGLING_JUMP_SPEED	650.0
-#define ZERGLING_JUMP_LIFT	250.0
+#define ZERGLING_JUMP_MIN_TRAVEL_TIME	0.15
 #define ZERGLING_JUMP_MAX_TIME	1.0
 #define CLIMB_MIN_RISE		64.0
 #define CLIMB_MARK_MIN_RISE	24.0
@@ -175,7 +175,6 @@ new const SOUND_SOUL[] = "next21_efk/soul_pulse.wav"
 #define CLIMB_BEYOND_DROP	150.0
 #define CLIMB_VAULT_SPEED	260.0
 #define CLIMB_VAULT_LIFT	140.0
-#define CLIMB_DASH_AIM_LIFT	0.12
 #define CLIMB_NO_GRAVITY	0.00001
 
 #define MINION_CHILL_SPEED_MUL		0.4
@@ -411,7 +410,6 @@ enum _:PlayerData
 	Float:PlrLaserLockedEnd[3],
 	Float:PlrMinionCharge[MAX_MINION_SLOTS],
 	Float:PlrMinionJumpUntil[MAX_MINION_SLOTS],
-	PlrJumpPrevAction[MAX_MINION_SLOTS],
 	Float:PlrChargeLastTick,
 	Float:PlrModeChangeAt,
 	bool:PlrModeChangeOrdered,
@@ -573,7 +571,6 @@ public client_putinserver(iPlayer)
 	arrayset(Player[iPlayer][PlrMinionNextAttackAt], 0.0, MAX_MINION_SLOTS)
 	arrayset(Player[iPlayer][PlrMinionCharge], 0.0, MAX_MINION_SLOTS)
 	arrayset(Player[iPlayer][PlrMinionJumpUntil], 0.0, MAX_MINION_SLOTS)
-	arrayset(Player[iPlayer][PlrJumpPrevAction], -1, MAX_MINION_SLOTS)
 	Player[iPlayer][PlrChargeLastTick] = 0.0
 	Player[iPlayer][PlrLaserPendingAt] = 0.0
 	Player[iPlayer][PlrLaserLockTime] = 0.0
@@ -604,7 +601,6 @@ necro_reset_npc_actions(iOwner)
 		Player[iOwner][PlrMoveWindupTarget][i] = 0
 		Player[iOwner][PlrMinionCharge][i] = 0.0
 		Player[iOwner][PlrMinionJumpUntil][i] = 0.0
-		Player[iOwner][PlrJumpPrevAction][i] = -1
 		Player[iOwner][PlrMoveIgnoreTarget][i] = 0
 		Player[iOwner][PlrMoveIgnoreUntil][i] = 0.0
 	}
@@ -751,19 +747,6 @@ public RG_CBasePlayer_PostThink_Pre(iPlayer)
 	}
 
 	return HC_CONTINUE
-}
-
-necro_restore_after_jump(iOwner, iSlot, iJumpTarget)
-{
-	new iPrevAction = Player[iOwner][PlrJumpPrevAction][iSlot]
-	Player[iOwner][PlrJumpPrevAction][iSlot] = -1
-
-	if (iPrevAction < 0 || Player[iOwner][PlrNpcAction][iSlot] != NPC_ACTION_TARGET
-		|| Player[iOwner][PlrNpcActionTarget][iSlot] != iJumpTarget)
-		return
-
-	Player[iOwner][PlrNpcAction][iSlot] = NpcAction:iPrevAction
-	Player[iOwner][PlrNpcActionTarget][iSlot] = 0
 }
 
 necro_use_ultimate(iPlayer, iSlot, iKey)
@@ -1044,92 +1027,89 @@ necro_zergling_dash(iPlayer, iSlot)
 	if (Player[iPlayer][PlrMinionJumpUntil][iSlot] > fGameTime)
 		return
 
-	new Float:vOrigin[3], Float:vTargetOrigin[3], Float:vAimOrigin[3]
+	new Float:vOrigin[3], Float:vAim[3], Float:vVelocity[3]
 	get_entvar(iMinion, var_origin, vOrigin)
+	rg_get_aim_origin(iPlayer, vAim)
+	xs_vec_sub(vAim, vOrigin, vVelocity)
 
-	new iAimEnt = rg_get_aim_origin(iPlayer, vAimOrigin)
-	new iTarget
-	if (necro_is_enemy_entity(iPlayer, iAimEnt) && !(get_entvar(iAimEnt, var_flags) & FL_KILLME))
-	{
-		get_entvar(iAimEnt, var_origin, vTargetOrigin)
-		if (get_distance_f(vOrigin, vTargetOrigin) <= MINION_TARGET_RADIUS)
-			iTarget = iAimEnt
-	}
-
-	if (!iTarget)
-	{
-		new iCurrent = Player[iPlayer][PlrNpcAction][iSlot] == NPC_ACTION_TARGET ? Player[iPlayer][PlrNpcActionTarget][iSlot] : 0
-		new Float:fBest = MINION_TARGET_RADIUS, Float:vCandidate[3]
-		for (new i = 1; i <= MaxClients; i++)
-		{
-			if (!necro_is_enemy_entity(iPlayer, i) || kc_player_get_visibility(i) >= VIS_TRANS)
-				continue
-
-			get_entvar(i, var_origin, vCandidate)
-			new Float:fDist = get_distance_f(vOrigin, vCandidate)
-			if (i == iCurrent)
-				fDist = 0.0
-
-			if (fDist <= fBest)
-			{
-				fBest = fDist
-				iTarget = i
-				xs_vec_copy(vCandidate, vTargetOrigin)
-			}
-		}
-
-		new iEnemyMinion = NULLENT
-		while ((iEnemyMinion = rg_find_ent_by_class(iEnemyMinion, _CLASSNAME_MINION)))
-		{
-			if (!necro_is_enemy_entity(iPlayer, iEnemyMinion) || (get_entvar(iEnemyMinion, var_flags) & FL_KILLME))
-				continue
-
-			get_entvar(iEnemyMinion, var_origin, vCandidate)
-			new Float:fDist = get_distance_f(vOrigin, vCandidate)
-			if (iEnemyMinion == iCurrent)
-				fDist = 0.0
-
-			if (fDist <= fBest)
-			{
-				fBest = fDist
-				iTarget = iEnemyMinion
-				xs_vec_copy(vCandidate, vTargetOrigin)
-			}
-		}
-	}
-
-	if (!iTarget)
-		return
-
-	new Float:vVelocity[3]
-	xs_vec_sub(vTargetOrigin, vOrigin, vVelocity)
 	new Float:fDistance = xs_vec_len(vVelocity)
 	if (fDistance < 1.0)
 		return
 
-	new bool:bFromWall = g_bMinionClimb[iMinion]
-	necro_climb_end(iMinion)
-	npc_TurnToTarget(iMinion, vOrigin, vTargetOrigin)
-	if (bFromWall)
-	{
-		vVelocity[2] += fDistance * CLIMB_DASH_AIM_LIFT
-		fDistance = xs_vec_len(vVelocity)
-	}
+	new Float:fTravelTime = floatmax(fDistance / ZERGLING_JUMP_SPEED, ZERGLING_JUMP_MIN_TRAVEL_TIME)
+	new Float:fFlightTime = floatmin(fTravelTime, ZERGLING_JUMP_MAX_TIME)
+	xs_vec_mul_scalar(vVelocity, 1.0 / fTravelTime, vVelocity)
+	vVelocity[2] += 0.5 * get_cvar_float("sv_gravity") * fFlightTime
 
-	xs_vec_mul_scalar(vVelocity, ZERGLING_JUMP_SPEED / fDistance, vVelocity)
-	if (!bFromWall)
-		vVelocity[2] = floatmax(vVelocity[2] + ZERGLING_JUMP_LIFT, ZERGLING_JUMP_LIFT)
+	necro_climb_end(iMinion)
+	if (floatabs(vVelocity[0]) > 1.0 || floatabs(vVelocity[1]) > 1.0)
+		npc_TurnToTarget(iMinion, vOrigin, vAim)
+
 	set_entvar(iMinion, var_velocity, vVelocity)
 	set_entvar(iMinion, var_flags, get_entvar(iMinion, var_flags) & ~FL_ONGROUND)
-
-	Player[iPlayer][PlrJumpPrevAction][iSlot] = Player[iPlayer][PlrNpcAction][iSlot] == NPC_ACTION_TARGET
-		? -1 : _:Player[iPlayer][PlrNpcAction][iSlot]
-	Player[iPlayer][PlrNpcAction][iSlot] = NPC_ACTION_TARGET
-	Player[iPlayer][PlrNpcActionTarget][iSlot] = iTarget
+	set_entvar(iMinion, var_npctarget, 0)
+	set_entvar(iMinion, var_nextthink, fGameTime + 0.05)
+	Player[iPlayer][PlrMoveWindupTarget][iSlot] = 0
 	Player[iPlayer][PlrMinionJumpUntil][iSlot] = fGameTime + ZERGLING_JUMP_MAX_TIME
 	Player[iPlayer][PlrMinionCharge][iSlot] = 0.0
 
+	necro_set_move_animation(iMinion, false)
 	necro_voice_attack(iMinion)
+}
+
+public necro_zergling_touch(iMinion, iOther)
+{
+	new iOwner = get_entvar(iMinion, var_npcowner)
+	if (!is_entity_player(iOwner) || Player[iOwner][PlrForm] != FORM_ZERGLINGS)
+		return
+
+	new iSlot = Player[iOwner][PlrMinionEnt][0] == iMinion ? 0 : 1
+	if (Player[iOwner][PlrMinionEnt][iSlot] != iMinion)
+		return
+
+	new Float:fGameTime = get_gametime()
+	if (Player[iOwner][PlrMinionJumpUntil][iSlot] <= fGameTime || !Player[iOwner][PlrIsAlive]
+		|| Player[iOwner][PlrKnife] != g_iKnifeId || (get_entvar(iMinion, var_flags) & FL_KILLME)
+		|| kc_player_in_silence(iOwner) || kc_player_in_darkness(iOwner) || necro_owner_blind(iMinion)
+		|| necro_minion_is_frozen(iMinion) || necro_minion_is_held(iMinion) || necro_minion_is_blind(iMinion))
+		return
+
+	if (necro_is_enemy_entity(iOwner, iOther) && !(get_entvar(iOther, var_flags) & FL_KILLME)
+		&& (!is_entity_player(iOther) || kc_player_get_visibility(iOther) < VIS_TRANS))
+	{
+		Player[iOwner][PlrMinionJumpUntil][iSlot] = 0.0
+		Player[iOwner][PlrMinionNextAttackAt][iSlot] = fGameTime + MINION_ATTACK_INTERVAL
+		necro_play_attack_animation(iMinion, false)
+		set_entvar(iMinion, var_nextthink, fGameTime + MINION_ATTACK_INTERVAL)
+		necro_attack_entity(iMinion, iOwner, iOther, false)
+		return
+	}
+
+	if (global_get(glb_trace_ent) != iOther
+		|| (iOther != 0 && (!is_entity(iOther) || get_entvar(iOther, var_solid) != SOLID_BSP)))
+		return
+
+	new Float:vNormal[3], Float:vVelocity[3]
+	global_get(glb_trace_plane_normal, vNormal)
+	get_entvar(iMinion, var_velocity, vVelocity)
+	if (floatabs(vNormal[2]) > 0.3 || xs_vec_dot(vVelocity, vNormal) >= 0.0)
+		return
+
+	new Float:vOrigin[3]
+	get_entvar(iMinion, var_origin, vOrigin)
+	vNormal[2] = 0.0
+	xs_vec_normalize(vNormal, vNormal)
+	xs_vec_neg(vNormal, g_vClimbDir[iMinion])
+	g_vClimbFace[iMinion] = Float:{0.0, 0.0, 1.0}
+	g_fClimbWallDist[iMinion] = necro_climb_gap(iMinion)
+	g_bMinionClimb[iMinion] = true
+	necro_climb_started(iMinion)
+	necro_climb_set_angles(iMinion, g_vClimbFace[iMinion])
+	set_entvar(iMinion, var_gravity, CLIMB_NO_GRAVITY)
+	set_entvar(iMinion, var_flags, get_entvar(iMinion, var_flags) & ~FL_ONGROUND)
+	set_entvar(iMinion, var_nextthink, fGameTime)
+	Player[iOwner][PlrMinionJumpUntil][iSlot] = 0.0
+	necro_hold_position(iOwner, iSlot, vOrigin)
 }
 
 necro_command_target(iPlayer, iSlot, iKey)
@@ -1156,7 +1136,6 @@ necro_command_target(iPlayer, iSlot, iKey)
 	{
 		if (fAimDistance > (bShoot ? fShootRange : MINION_TARGET_RADIUS))
 			return
-		Player[iPlayer][PlrJumpPrevAction][iSlot] = -1
 		Player[iPlayer][PlrNpcAction][iSlot] = bShoot ? NPC_ACTION_SHOOT : NPC_ACTION_TARGET
 		Player[iPlayer][PlrNpcActionTarget][iSlot] = iAimEnt
 	}
@@ -2807,6 +2786,14 @@ necro_play_attack_animation(iMinion, bool:bHeavy)
 	engfunc(EngFunc_EmitSound, iMinion, CHAN_WEAPON, SOUND_MINION_SWING, 1.0, ATTN_NORM, 0, PITCH_NORM)
 }
 
+bool:necro_enemy_standing_on_minion(iMinion, iOwner, iPlayer)
+{
+	return bool:(is_entity_player(iPlayer) && necro_is_enemy_entity(iOwner, iPlayer)
+		&& (get_entvar(iPlayer, var_flags) & FL_ONGROUND)
+		&& get_entvar(iPlayer, var_groundentity) == iMinion
+		&& kc_player_get_visibility(iPlayer) < VIS_TRANS)
+}
+
 necro_minion_think(iMinion, bool:bHeavy)
 {
 	new iOwner = get_entvar(iMinion, var_npcowner)
@@ -2909,7 +2896,8 @@ necro_minion_think(iMinion, bool:bHeavy)
 		{
 			new Float:vPendingOrigin[3]
 			get_entvar(iPendingTarget, var_origin, vPendingOrigin)
-			if (get_distance_f(vOrigin, vPendingOrigin) <= (bHeavy ? HEAVY_ATTACK_RANGE : ZERGLING_ATTACK_RANGE) + ATTACK_RANGE_TOLERANCE)
+			if (get_distance_f(vOrigin, vPendingOrigin) <= (bHeavy ? HEAVY_ATTACK_RANGE : ZERGLING_ATTACK_RANGE) + ATTACK_RANGE_TOLERANCE
+				|| (bHeavy && necro_enemy_standing_on_minion(iMinion, iOwner, iPendingTarget)))
 				necro_attack_entity(iMinion, iOwner, iPendingTarget, bHeavy)
 		}
 		return
@@ -2942,40 +2930,16 @@ necro_minion_think(iMinion, bool:bHeavy)
 	if (necro_find_minion_slot(iMinion, iAttackOwner, iFoundSlot) && iAttackOwner == iOwner)
 		iAttackSlot = iFoundSlot
 
-	if (!g_bThinkHeld && iAttackSlot >= 0 && !bHeavy && Player[iOwner][PlrMinionJumpUntil][iAttackSlot] > fGameTime)
+	if (!bHeavy && iAttackSlot >= 0 && Player[iOwner][PlrMinionJumpUntil][iAttackSlot] > 0.0)
 	{
-		new iJumpTarget = Player[iOwner][PlrNpcActionTarget][iAttackSlot]
-		new bool:bLanded = fGameTime > Player[iOwner][PlrMinionJumpUntil][iAttackSlot] - ZERGLING_JUMP_MAX_TIME + 0.25
-			&& (get_entvar(iMinion, var_flags) & FL_ONGROUND)
-
-		if (necro_valid_manual_target(iOwner, iJumpTarget))
-		{
-			new Float:vJumpTarget[3]
-			get_entvar(iJumpTarget, var_origin, vJumpTarget)
-			if (get_distance_f(vOrigin, vJumpTarget) <= ZERGLING_ATTACK_RANGE)
-			{
-				necro_attack_entity(iMinion, iOwner, iJumpTarget, false)
-				necro_play_attack_animation(iMinion, false)
-				Player[iOwner][PlrMinionJumpUntil][iAttackSlot] = 0.0
-				necro_restore_after_jump(iOwner, iAttackSlot, iJumpTarget)
-				Player[iOwner][PlrMinionNextAttackAt][iAttackSlot] = fGameTime + MINION_ATTACK_INTERVAL
-				set_entvar(iMinion, var_nextthink, fGameTime + MINION_ATTACK_INTERVAL)
-				return
-			}
-		}
-		else
-			bLanded = true
-
-		if (bLanded)
-		{
-			Player[iOwner][PlrMinionJumpUntil][iAttackSlot] = 0.0
-			necro_restore_after_jump(iOwner, iAttackSlot, iJumpTarget)
-		}
-		else
+		if (!g_bThinkHeld && !(get_entvar(iMinion, var_flags) & FL_ONGROUND)
+			&& Player[iOwner][PlrMinionJumpUntil][iAttackSlot] > fGameTime)
 		{
 			set_entvar(iMinion, var_nextthink, fGameTime + 0.05)
 			return
 		}
+
+		Player[iOwner][PlrMinionJumpUntil][iAttackSlot] = 0.0
 	}
 
 	if (iAttackSlot >= 0 && Player[iOwner][PlrNpcAction][iAttackSlot] != NPC_ACTION_FOLLOW)
@@ -2993,11 +2957,24 @@ necro_minion_think(iMinion, bool:bHeavy)
 
 	necro_command_destination(iOwner, iAttackSlot, bHeavy, vOrigin, vDestination, iTarget, bReturning)
 
+	new bool:bRiderTarget
 	if (kc_player_in_darkness(iOwner))
 	{
 		get_entvar(iOwner, var_origin, vDestination)
 		iTarget = 0
 		bReturning = false
+	}
+	else if (bHeavy)
+	{
+		for (new iPlayer = 1; iPlayer <= MaxClients; iPlayer++)
+		{
+			if (!necro_enemy_standing_on_minion(iMinion, iOwner, iPlayer))
+				continue
+
+			iTarget = iPlayer
+			bRiderTarget = true
+			break
+		}
 	}
 
 	if (iTarget && is_entity(iTarget) && get_entvar(iTarget, var_impulse) == IMPULSE_PRESENT
@@ -3009,7 +2986,7 @@ necro_minion_think(iMinion, bool:bHeavy)
 		return
 	}
 
-	if (iTarget && get_distance_f(vOrigin, vDestination) <= (bHeavy ? HEAVY_ATTACK_RANGE : ZERGLING_ATTACK_RANGE))
+	if (iTarget && (bRiderTarget || get_distance_f(vOrigin, vDestination) <= (bHeavy ? HEAVY_ATTACK_RANGE : ZERGLING_ATTACK_RANGE)))
 	{
 		if (iAttackSlot >= 0 && Player[iOwner][PlrMinionNextAttackAt][iAttackSlot] > fGameTime)
 		{
@@ -3018,12 +2995,18 @@ necro_minion_think(iMinion, bool:bHeavy)
 			return
 		}
 
-		npc_TurnToTarget(iMinion, vOrigin, vDestination)
+		if (!bRiderTarget)
+			npc_TurnToTarget(iMinion, vOrigin, vDestination)
+
 		minion_halt(iMinion)
 		necro_play_attack_animation(iMinion, bHeavy)
 		set_entvar(iMinion, var_npctarget, iTarget)
 		if (iAttackSlot >= 0)
+		{
+			if (bRiderTarget)
+				Player[iOwner][PlrMoveWindupTarget][iAttackSlot] = 0
 			Player[iOwner][PlrMinionNextAttackAt][iAttackSlot] = fGameTime + necro_attack_interval(iMinion)
+		}
 		set_entvar(iMinion, var_nextthink, fGameTime + ATTACK_WINDUP_TIME)
 		return
 	}
@@ -3839,7 +3822,6 @@ public npc_TakeDamage(iMinionEnt, iInflictor, iAttacker, Float:fDamage, iDmgBits
 			Player[iDamagedOwner][PlrMinionNextAttackAt][iDamagedSlot] = 0.0
 			Player[iDamagedOwner][PlrMinionCharge][iDamagedSlot] = 0.0
 			Player[iDamagedOwner][PlrMinionJumpUntil][iDamagedSlot] = 0.0
-			Player[iDamagedOwner][PlrJumpPrevAction][iDamagedSlot] = -1
 			Player[iDamagedOwner][PlrNpcAction][iDamagedSlot] = NPC_ACTION_FOLLOW
 			Player[iDamagedOwner][PlrNpcActionTarget][iDamagedSlot] = 0
 			Player[iDamagedOwner][PlrMinionWalking][iDamagedSlot] = false
@@ -4525,6 +4507,7 @@ create_zergling(Float:vOrigin[3], Float:vAngles[3], iOwner, iSlot = 0)
 	set_entvar(iMinionEnt, var_nextthink, fGameTime + 0.7)
 
 	SetThink(iMinionEnt, "necro_zergling_think")
+	SetTouch(iMinionEnt, "necro_zergling_touch")
 
 	set_member(iMinionEnt, m_bloodColor, MINION_BLOOD_COLOR)
 
