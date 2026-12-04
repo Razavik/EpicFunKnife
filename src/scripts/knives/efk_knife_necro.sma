@@ -145,13 +145,6 @@ new const SOUND_SOUL[] = "next21_efk/soul_pulse.wav"
 #define LASER_START_FORWARD	30.0
 #define LASER_RANGE		800.0
 #define HYDRA_LASER_RANGE	2500.0
-#define SIDESTEP_MAX_TIME		2.5
-#define SIDESTEP_TICK			0.05
-#define SIDESTEP_SPEED			120.0
-#define SIDESTEP_ACCELERATION		400.0
-#define SIDESTEP_BRAKE			5.0
-#define SIDESTEP_TURN_RATE		360.0
-#define SIDESTEP_STOP_DIST		5.0
 #define FOLLOW_TAP_TIME	0.3
 #define ZERGLING_JUMP_SPEED	650.0
 #define ZERGLING_JUMP_MIN_TRAVEL_TIME	0.15
@@ -450,7 +443,7 @@ new
 	g_pShockwaveSpr, g_pBloodSpr, g_pBloodSpraySpr, g_pGibs[5], g_pKnifePMdl,
 	g_pRockGibsMdl, g_pFlameSpr, g_pPointSpr, g_pPointRedSpr, g_pPointYellowSpr, g_pLaserbeamSpr
 
-new Float:g_fMinionSidestepUntil[MAX_ENTITIES_NUM + 1], Float:g_fMinionSidestepSpeed[MAX_ENTITIES_NUM + 1], Float:g_vMinionSidestep[MAX_ENTITIES_NUM + 1][3]
+new Float:g_fMinionSidestepUntil[MAX_ENTITIES_NUM + 1], Float:g_vMinionSidestep[MAX_ENTITIES_NUM + 1][3]
 new bool:g_bMinionRiderAttack[MAX_ENTITIES_NUM + 1]
 new Float:g_fNpcActionOrigin[MAX_PLAYERS][MAX_MINION_SLOTS][3]
 #define PlrActionOrigin(%1,%2) g_fNpcActionOrigin[%1 - 1][%2]
@@ -2947,58 +2940,31 @@ bool:necro_find_sidestep(iMinion, iOwner, const Float:vOrigin[3], Float:vDestina
 	return false
 }
 
-bool:necro_sidestep_owner(iMinion, iOwner, Float:vOrigin[3], Float:fGameTime, bool:bHeavy)
+bool:necro_get_sidestep(iMinion, iOwner, Float:vOrigin[3], Float:fGameTime, Float:vDestination[3])
 {
-	new Float:fUntil = g_fMinionSidestepUntil[iMinion]
 	if (g_bThinkHeld || g_bMinionClimb[iMinion])
 	{
 		g_fMinionSidestepUntil[iMinion] = 0.0
 		return false
 	}
 
-	if (fUntil <= 0.0)
+	if (g_fMinionSidestepUntil[iMinion] <= 0.0)
 	{
 		if (!(get_entvar(iMinion, var_flags) & FL_ONGROUND) || !necro_player_standing_on_minion(iMinion, iOwner)
 			|| !necro_find_sidestep(iMinion, iOwner, vOrigin, g_vMinionSidestep[iMinion]))
 			return false
 
-		fUntil = fGameTime + SIDESTEP_MAX_TIME
-		g_fMinionSidestepUntil[iMinion] = fUntil
-		g_fMinionSidestepSpeed[iMinion] = 0.0
+		g_fMinionSidestepUntil[iMinion] = fGameTime + 1.0
 	}
 
-	new Float:vRemaining[3]
-	xs_vec_sub(g_vMinionSidestep[iMinion], vOrigin, vRemaining)
-	vRemaining[2] = 0.0
-	new Float:fDistance = xs_vec_len(vRemaining)
-	if (fDistance <= SIDESTEP_STOP_DIST || fGameTime >= fUntil)
+	if (fGameTime >= g_fMinionSidestepUntil[iMinion])
 	{
 		g_fMinionSidestepUntil[iMinion] = 0.0
-		minion_play_idle(iMinion)
-		return true
+		return false
 	}
 
-	new Float:vAngles[3]
-	get_entvar(iMinion, var_angles, vAngles)
-	new Float:fTurn = floatatan2(vRemaining[1], vRemaining[0], degrees) - vAngles[1]
-	fTurn = floatatan2(floatsin(fTurn, degrees), floatcos(fTurn, degrees), degrees)
-	new Float:fTurnStep = SIDESTEP_TURN_RATE * SIDESTEP_TICK
-	vAngles[1] += floatclamp(fTurn, -fTurnStep, fTurnStep)
-	set_entvar(iMinion, var_angles, vAngles)
-
-	if (floatabs(fTurn) > fTurnStep)
-	{
-		g_fMinionSidestepSpeed[iMinion] = 0.0
-		npc_Move(iMinion, 0.0, false)
-		minion_play_idle(iMinion, SIDESTEP_TICK)
-		return true
-	}
-
-	new Float:fSpeed = floatmin(necro_get_move_speed(iMinion), SIDESTEP_SPEED)
-	fSpeed = floatmin(fSpeed, g_fMinionSidestepSpeed[iMinion] + SIDESTEP_ACCELERATION * SIDESTEP_TICK)
-	fSpeed = floatmin(fSpeed, fDistance * SIDESTEP_BRAKE)
-	g_fMinionSidestepSpeed[iMinion] = fSpeed
-	necro_walk_forward(iMinion, bHeavy, fSpeed, SIDESTEP_TICK, false)
+	xs_vec_copy(g_vMinionSidestep[iMinion], vDestination)
+	vDestination[2] = vOrigin[2]
 	return true
 }
 
@@ -3168,8 +3134,12 @@ necro_minion_think(iMinion, bool:bHeavy)
 		Player[iOwner][PlrMinionJumpUntil][iAttackSlot] = 0.0
 	}
 
-	if (necro_sidestep_owner(iMinion, iOwner, vOrigin, fGameTime, bHeavy))
+	if (necro_get_sidestep(iMinion, iOwner, vOrigin, fGameTime, vDestination))
+	{
+		if (necro_move_to_destination(iMinion, bHeavy, vOrigin, vDestination, fGameTime, false, false, 16.0))
+			g_fMinionSidestepUntil[iMinion] = 0.0
 		return
+	}
 
 	if (iAttackSlot >= 0 && Player[iOwner][PlrNpcAction][iAttackSlot] != NPC_ACTION_FOLLOW)
 	{
@@ -3263,22 +3233,27 @@ necro_minion_think(iMinion, bool:bHeavy)
 			return
 	}
 
+	new bool:bFollowing = bool:(iAttackSlot < 0 || Player[iOwner][PlrNpcAction][iAttackSlot] == NPC_ACTION_FOLLOW)
+	necro_move_to_destination(iMinion, bHeavy, vOrigin, vDestination, fGameTime, bFollowing, bReturning)
+}
+
+bool:necro_move_to_destination(iMinion, bool:bHeavy, Float:vOrigin[3], Float:vDestination[3],
+	Float:fGameTime, bool:bFollowing, bool:bReturning, Float:fArrivalDistance=60.0)
+{
 	if (necro_climb_tick(iMinion, vDestination))
-		return
+		return false
 
 	if (!g_bThinkHeld && necro_climb_try_down(iMinion, vOrigin, vDestination))
 	{
 		set_entvar(iMinion, var_nextthink, fGameTime + 0.05)
-		return
+		return false
 	}
 
-	new bool:bFollowing = bool:(iAttackSlot < 0 || Player[iOwner][PlrNpcAction][iAttackSlot] == NPC_ACTION_FOLLOW)
 	new Float:fFlatDistance = floatsqroot((vDestination[0] - vOrigin[0]) * (vDestination[0] - vOrigin[0]) + (vDestination[1] - vOrigin[1]) * (vDestination[1] - vOrigin[1]))
-	if (g_bThinkHeld || get_distance_f(vOrigin, vDestination) <= 60.0 || (bFollowing && fFlatDistance <= 40.0))
+	if (g_bThinkHeld || get_distance_f(vOrigin, vDestination) <= fArrivalDistance || (bFollowing && fFlatDistance <= 40.0))
 	{
 		minion_play_idle(iMinion)
-		set_entvar(iMinion, var_nextthink, fGameTime + 0.1)
-		return
+		return true
 	}
 
 	npc_TurnToTarget(iMinion, vOrigin, vDestination)
@@ -3286,18 +3261,14 @@ necro_minion_think(iMinion, bool:bHeavy)
 	if (!g_bThinkHeld && necro_climb_try(iMinion, vOrigin, vDestination))
 	{
 		set_entvar(iMinion, var_nextthink, fGameTime + 0.05)
-		return
+		return false
 	}
 
-	necro_walk_forward(iMinion, bHeavy, necro_get_move_speed(iMinion, bReturning))
-}
-
-necro_walk_forward(iMinion, bool:bHeavy, Float:fSpeed, Float:fNextThink=0.1, bool:bCanHop=true)
-{
-	npc_Move(iMinion, fSpeed, bCanHop)
+	npc_Move(iMinion, necro_get_move_speed(iMinion, bReturning))
 	necro_set_move_animation(iMinion, bHeavy)
 	necro_voice_move(iMinion)
-	set_entvar(iMinion, var_nextthink, get_gametime() + fNextThink)
+	set_entvar(iMinion, var_nextthink, fGameTime + 0.1)
+	return false
 }
 
 new Float:g_fClimbEndAt[MAX_ENTITIES_NUM + 1]
@@ -4633,7 +4604,7 @@ bool:necro_wall_high(iEnt, Float:fYaw)
 	return false
 }
 
-npc_Move(ent, Float:fSpeed, bool:bCanHop=true)
+npc_Move(ent, Float:fSpeed)
 {
 	static Float:vflVelocity[3], Float:vflAngles[3]
 	get_entvar(ent, var_velocity, vflVelocity)
@@ -4641,11 +4612,6 @@ npc_Move(ent, Float:fSpeed, bool:bCanHop=true)
 
 	vflVelocity[0] = floatcos(vflAngles[1], degrees) * fSpeed
 	vflVelocity[1] = floatsin(vflAngles[1], degrees) * fSpeed
-	if (!bCanHop)
-	{
-		set_entvar(ent, var_velocity, vflVelocity)
-		return
-	}
 
 	new Float:fProbe = necro_probe_dist(ent)
 	new Float:fHopSpeed = necro_climb_limited(ent) ? 300.0 : 200.0
