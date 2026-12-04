@@ -145,6 +145,13 @@ new const SOUND_SOUL[] = "next21_efk/soul_pulse.wav"
 #define LASER_START_FORWARD	30.0
 #define LASER_RANGE		800.0
 #define HYDRA_LASER_RANGE	2500.0
+#define SIDESTEP_MAX_TIME		2.5
+#define SIDESTEP_TICK			0.05
+#define SIDESTEP_SPEED			120.0
+#define SIDESTEP_ACCELERATION		400.0
+#define SIDESTEP_BRAKE			5.0
+#define SIDESTEP_TURN_RATE		360.0
+#define SIDESTEP_STOP_DIST		5.0
 #define FOLLOW_TAP_TIME	0.3
 #define ZERGLING_JUMP_SPEED	650.0
 #define ZERGLING_JUMP_MIN_TRAVEL_TIME	0.15
@@ -386,6 +393,14 @@ enum NpcAction
 	NPC_ACTION_SHOOT
 }
 
+enum NecroModeChange
+{
+	MODE_CHANGE_NONE,
+	MODE_CHANGE_ZERGLINGS,
+	MODE_CHANGE_ULTRALISK,
+	MODE_CHANGE_HYDRA
+}
+
 enum _:PlayerData
 {
 	bool:PlrIsAlive,
@@ -415,6 +430,7 @@ enum _:PlayerData
 	bool:PlrModeChangeOrdered,
 	bool:PlrHydraForm,
 	bool:PlrModeChangeHydra,
+	NecroModeChange:PlrModeChangeAfterLanding,
 	PlrSouls
 }
 
@@ -434,7 +450,7 @@ new
 	g_pShockwaveSpr, g_pBloodSpr, g_pBloodSpraySpr, g_pGibs[5], g_pKnifePMdl,
 	g_pRockGibsMdl, g_pFlameSpr, g_pPointSpr, g_pPointRedSpr, g_pPointYellowSpr, g_pLaserbeamSpr
 
-new Float:g_fMinionSidestepUntil[MAX_ENTITIES_NUM + 1], Float:g_vMinionSidestep[MAX_ENTITIES_NUM + 1][3]
+new Float:g_fMinionSidestepUntil[MAX_ENTITIES_NUM + 1], Float:g_fMinionSidestepSpeed[MAX_ENTITIES_NUM + 1], Float:g_vMinionSidestep[MAX_ENTITIES_NUM + 1][3]
 new bool:g_bMinionRiderAttack[MAX_ENTITIES_NUM + 1]
 new Float:g_fNpcActionOrigin[MAX_PLAYERS][MAX_MINION_SLOTS][3]
 #define PlrActionOrigin(%1,%2) g_fNpcActionOrigin[%1 - 1][%2]
@@ -594,6 +610,7 @@ necro_reset_form(iPlayer)
 
 necro_reset_npc_actions(iOwner)
 {
+	Player[iOwner][PlrModeChangeAfterLanding] = MODE_CHANGE_NONE
 	for (new i; i < MAX_MINION_SLOTS; i++)
 	{
 		Player[iOwner][PlrNpcAction][i] = NPC_ACTION_FOLLOW
@@ -676,13 +693,7 @@ public RG_CBasePlayer_ImpulseCommands_Pre(iPlayer)
 	if (Player[iPlayer][PlrKnife] != g_iKnifeId)
 		return HC_CONTINUE
 
-	new iButtons = get_entvar(iPlayer, var_button)
-	if (Player[iPlayer][PlrForm] == FORM_ZERGLINGS)
-		necro_order_mode_change(iPlayer)
-	else if (iButtons & (IN_USE | IN_RELOAD))
-		necro_swap_heavy(iPlayer, bool:(iButtons & IN_RELOAD))
-	else
-		necro_set_zerglings_mode(iPlayer)
+	necro_request_mode_change(iPlayer, get_entvar(iPlayer, var_button))
 
 	set_entvar(iPlayer, var_impulse, 0)
 
@@ -752,7 +763,8 @@ public RG_CBasePlayer_PostThink_Pre(iPlayer)
 
 necro_use_ultimate(iPlayer, iSlot, iKey)
 {
-	if (kc_player_in_silence(iPlayer) || kc_player_in_darkness(iPlayer))
+	if (Player[iPlayer][PlrModeChangeAfterLanding] != MODE_CHANGE_NONE
+		|| kc_player_in_silence(iPlayer) || kc_player_in_darkness(iPlayer))
 		return
 
 	if (Player[iPlayer][PlrForm] != FORM_HEAVY)
@@ -1276,6 +1288,8 @@ bool:necro_find_minion_slot(iEnt, &iOwner, &iSlot)
 
 necro_tick(iPlayer, Float:fGameTime)
 {
+	necro_check_mode_change_landing(iPlayer)
+
 	if (Player[iPlayer][PlrModeChangeAt] > 0.0 && Player[iPlayer][PlrModeChangeAt] <= fGameTime)
 	{
 		Player[iPlayer][PlrModeChangeAt] = 0.0
@@ -1585,11 +1599,87 @@ bool:minion_spawn_slot(iOwner, iSlot)
 	return true
 }
 
-bool:necro_order_mode_change(iOwner)
+necro_request_mode_change(iOwner, iButtons)
 {
-	if (!(get_entvar(iOwner, var_button) & (IN_USE | IN_RELOAD)))
-		return false
+	new bool:bHeavy = Player[iOwner][PlrForm] == FORM_HEAVY
+	if (!bHeavy && !(iButtons & (IN_USE | IN_RELOAD)))
+		return
 
+	if (!Player[iOwner][PlrIsAlive] || Player[iOwner][PlrModeChangeAfterLanding] != MODE_CHANGE_NONE
+		|| kc_player_in_silence(iOwner) || kc_player_in_darkness(iOwner)
+		|| get_gametime() - Player[iOwner][PlrLastFormSwitch] < FORM_SWITCH_COOLDOWN || !necro_form_complete(iOwner))
+		return
+
+	new NecroModeChange:iMode = MODE_CHANGE_ZERGLINGS
+	if (iButtons & (IN_USE | IN_RELOAD))
+	{
+		new bool:bHydra = bool:(iButtons & IN_RELOAD)
+		if (bHeavy && Player[iOwner][PlrHydraForm] == bHydra)
+			return
+
+		iMode = bHydra ? MODE_CHANGE_HYDRA : MODE_CHANGE_ULTRALISK
+	}
+
+	new iCount = bHeavy ? 1 : MAX_MINION_SLOTS
+	new bool:bDropped
+	for (new i; i < iCount; i++)
+	{
+		new iMinion = Player[iOwner][PlrMinionEnt][i]
+		if (g_bMinionClimb[iMinion])
+		{
+			necro_drop_from_wall(iMinion)
+			bDropped = true
+		}
+	}
+
+	if (bDropped)
+	{
+		Player[iOwner][PlrModeChangeAfterLanding] = iMode
+		Player[iOwner][PlrModeChangeOrdered] = false
+		Player[iOwner][PlrModeChangeAt] = 0.0
+		arrayset(Player[iOwner][PlrMinionJumpUntil], 0.0, MAX_MINION_SLOTS)
+		return
+	}
+
+	necro_apply_mode_change(iOwner, iMode)
+}
+
+necro_apply_mode_change(iOwner, NecroModeChange:iMode)
+{
+	if (iMode == MODE_CHANGE_ZERGLINGS)
+		necro_set_zerglings_mode(iOwner)
+	else if (Player[iOwner][PlrForm] == FORM_ZERGLINGS)
+		necro_order_mode_change(iOwner, iMode == MODE_CHANGE_HYDRA)
+	else
+		necro_swap_heavy(iOwner, iMode == MODE_CHANGE_HYDRA)
+}
+
+necro_check_mode_change_landing(iOwner)
+{
+	new NecroModeChange:iMode = Player[iOwner][PlrModeChangeAfterLanding]
+	if (iMode == MODE_CHANGE_NONE)
+		return
+
+	if (!necro_form_complete(iOwner))
+	{
+		Player[iOwner][PlrModeChangeAfterLanding] = MODE_CHANGE_NONE
+		return
+	}
+
+	new iCount = Player[iOwner][PlrForm] == FORM_HEAVY ? 1 : MAX_MINION_SLOTS
+	for (new i; i < iCount; i++)
+	{
+		new iMinion = Player[iOwner][PlrMinionEnt][i]
+		if (!(get_entvar(iMinion, var_flags) & FL_ONGROUND))
+			return
+	}
+
+	Player[iOwner][PlrModeChangeAfterLanding] = MODE_CHANGE_NONE
+	necro_apply_mode_change(iOwner, iMode)
+}
+
+bool:necro_order_mode_change(iOwner, bool:bHydra)
+{
 	if (!Player[iOwner][PlrIsAlive] || Player[iOwner][PlrKnife] != g_iKnifeId
 		|| Player[iOwner][PlrForm] != FORM_ZERGLINGS || !necro_form_complete(iOwner)
 		|| kc_player_in_silence(iOwner) || kc_player_in_darkness(iOwner))
@@ -1604,7 +1694,7 @@ bool:necro_order_mode_change(iOwner)
 		return false
 
 	Player[iOwner][PlrModeChangeOrdered] = true
-	Player[iOwner][PlrModeChangeHydra] = bool:(get_entvar(iOwner, var_button) & IN_RELOAD)
+	Player[iOwner][PlrModeChangeHydra] = bHydra
 	return true
 }
 
@@ -2872,22 +2962,43 @@ bool:necro_sidestep_owner(iMinion, iOwner, Float:vOrigin[3], Float:fGameTime, bo
 			|| !necro_find_sidestep(iMinion, iOwner, vOrigin, g_vMinionSidestep[iMinion]))
 			return false
 
-		fUntil = fGameTime + 1.0
+		fUntil = fGameTime + SIDESTEP_MAX_TIME
 		g_fMinionSidestepUntil[iMinion] = fUntil
+		g_fMinionSidestepSpeed[iMinion] = 0.0
 	}
 
 	new Float:vRemaining[3]
 	xs_vec_sub(g_vMinionSidestep[iMinion], vOrigin, vRemaining)
 	vRemaining[2] = 0.0
-	if (xs_vec_len(vRemaining) <= 16.0 || fGameTime >= fUntil)
+	new Float:fDistance = xs_vec_len(vRemaining)
+	if (fDistance <= SIDESTEP_STOP_DIST || fGameTime >= fUntil)
 	{
 		g_fMinionSidestepUntil[iMinion] = 0.0
 		minion_play_idle(iMinion)
 		return true
 	}
 
-	npc_TurnToTarget(iMinion, vOrigin, g_vMinionSidestep[iMinion])
-	necro_walk_forward(iMinion, bHeavy, false, fGameTime)
+	new Float:vAngles[3]
+	get_entvar(iMinion, var_angles, vAngles)
+	new Float:fTurn = floatatan2(vRemaining[1], vRemaining[0], degrees) - vAngles[1]
+	fTurn = floatatan2(floatsin(fTurn, degrees), floatcos(fTurn, degrees), degrees)
+	new Float:fTurnStep = SIDESTEP_TURN_RATE * SIDESTEP_TICK
+	vAngles[1] += floatclamp(fTurn, -fTurnStep, fTurnStep)
+	set_entvar(iMinion, var_angles, vAngles)
+
+	if (floatabs(fTurn) > fTurnStep)
+	{
+		g_fMinionSidestepSpeed[iMinion] = 0.0
+		npc_Move(iMinion, 0.0, false)
+		minion_play_idle(iMinion, SIDESTEP_TICK)
+		return true
+	}
+
+	new Float:fSpeed = floatmin(necro_get_move_speed(iMinion), SIDESTEP_SPEED)
+	fSpeed = floatmin(fSpeed, g_fMinionSidestepSpeed[iMinion] + SIDESTEP_ACCELERATION * SIDESTEP_TICK)
+	fSpeed = floatmin(fSpeed, fDistance * SIDESTEP_BRAKE)
+	g_fMinionSidestepSpeed[iMinion] = fSpeed
+	necro_walk_forward(iMinion, bHeavy, fSpeed, SIDESTEP_TICK, false)
 	return true
 }
 
@@ -2980,6 +3091,15 @@ necro_minion_think(iMinion, bool:bHeavy)
 			set_entvar(iMinion, var_health, floatmin(fMaxHealth, fHealth + MINION_REGEN_RATE * fDt))
 		}
 		set_entvar(iMinion, var_fuser2, fGameTime)
+	}
+
+	if (Player[iOwner][PlrModeChangeAfterLanding] != MODE_CHANGE_NONE)
+	{
+		if (get_entvar(iMinion, var_flags) & FL_ONGROUND)
+			minion_halt(iMinion)
+
+		minion_play_idle(iMinion)
+		return
 	}
 
 	new iPendingTarget = get_entvar(iMinion, var_npctarget)
@@ -3169,15 +3289,15 @@ necro_minion_think(iMinion, bool:bHeavy)
 		return
 	}
 
-	necro_walk_forward(iMinion, bHeavy, bReturning, fGameTime)
+	necro_walk_forward(iMinion, bHeavy, necro_get_move_speed(iMinion, bReturning))
 }
 
-necro_walk_forward(iMinion, bool:bHeavy, bool:bReturning, Float:fGameTime)
+necro_walk_forward(iMinion, bool:bHeavy, Float:fSpeed, Float:fNextThink=0.1, bool:bCanHop=true)
 {
-	npc_Move(iMinion, necro_get_move_speed(iMinion, bReturning))
+	npc_Move(iMinion, fSpeed, bCanHop)
 	necro_set_move_animation(iMinion, bHeavy)
 	necro_voice_move(iMinion)
-	set_entvar(iMinion, var_nextthink, fGameTime + 0.1)
+	set_entvar(iMinion, var_nextthink, get_gametime() + fNextThink)
 }
 
 new Float:g_fClimbEndAt[MAX_ENTITIES_NUM + 1]
@@ -3256,6 +3376,12 @@ bool:necro_climb_expired(iMinion)
 			Player[iOwner][PlrNpcAction][iSlot] = NPC_ACTION_FOLLOW
 	}
 
+	necro_drop_from_wall(iMinion)
+	return true
+}
+
+necro_drop_from_wall(iMinion)
+{
 	new Float:vPush[3]
 	xs_vec_mul_scalar(g_vClimbDir[iMinion], -CLIMB_EXPIRE_PUSH, vPush)
 	vPush[2] = CLIMB_EXPIRE_LIFT
@@ -3263,7 +3389,6 @@ bool:necro_climb_expired(iMinion)
 	set_entvar(iMinion, var_velocity, vPush)
 	set_entvar(iMinion, var_flags, get_entvar(iMinion, var_flags) & ~FL_ONGROUND)
 	set_entvar(iMinion, var_nextthink, get_gametime() + 0.3)
-	return true
 }
 
 bool:necro_climb_try(iMinion, const Float:vOrigin[3], const Float:vDestination[3])
@@ -3934,6 +4059,7 @@ public npc_TakeDamage(iMinionEnt, iInflictor, iAttacker, Float:fDamage, iDmgBits
 		if (iDamagedOwner)
 		{
 			minion_remove_lifebar(iDamagedOwner, iDamagedSlot)
+			Player[iDamagedOwner][PlrModeChangeAfterLanding] = MODE_CHANGE_NONE
 			Player[iDamagedOwner][PlrMinionEnt][iDamagedSlot] = 0
 			Player[iDamagedOwner][PlrMinionNextAttackAt][iDamagedSlot] = 0.0
 			Player[iDamagedOwner][PlrMinionCharge][iDamagedSlot] = 0.0
@@ -4507,27 +4633,28 @@ bool:necro_wall_high(iEnt, Float:fYaw)
 	return false
 }
 
-npc_Move(ent, Float:fSpeed)
+npc_Move(ent, Float:fSpeed, bool:bCanHop=true)
 {
-	static Float:vflVelocity[3]
-	get_entvar(ent,var_velocity,vflVelocity)
+	static Float:vflVelocity[3], Float:vflAngles[3]
+	get_entvar(ent, var_velocity, vflVelocity)
+	get_entvar(ent, var_angles, vflAngles)
+
+	vflVelocity[0] = floatcos(vflAngles[1], degrees) * fSpeed
+	vflVelocity[1] = floatsin(vflAngles[1], degrees) * fSpeed
+	if (!bCanHop)
+	{
+		set_entvar(ent, var_velocity, vflVelocity)
+		return
+	}
+
 	new Float:fProbe = necro_probe_dist(ent)
 	new Float:fHopSpeed = necro_climb_limited(ent) ? 300.0 : 200.0
 	new Float:fKeepVz = vflVelocity[2]
 
-	static Float:vflAngles[3]
-	get_entvar(ent, var_angles, vflAngles)
-
-	static Float:vOrigin[3]
+	static Float:vOrigin[3], Float:vflCheckPos[3]
 	get_entvar(ent, var_origin, vOrigin)
 	vOrigin[2] += 2.0
-
-	static Float:vflCheckPos[3]
 	vflCheckPos[2] = vOrigin[2]
-
-	// save forward velocity
-	vflVelocity[0] = floatcos(vflAngles[1], degrees) * fSpeed
-	vflVelocity[1] = floatsin(vflAngles[1], degrees) * fSpeed
 
 	vflCheckPos[0] = floatcos(vflAngles[1], degrees) * fProbe + vOrigin[0]
 	vflCheckPos[1] = floatsin(vflAngles[1], degrees) * fProbe + vOrigin[1]
@@ -4863,6 +4990,7 @@ necro_execute_minions(iOwner)
 
 kill_all_npc(iOwner)
 {
+	Player[iOwner][PlrModeChangeAfterLanding] = MODE_CHANGE_NONE
 	Player[iOwner][PlrLaserPendingAt] = 0.0
 	Player[iOwner][PlrLaserLockTime] = 0.0
 	Player[iOwner][PlrModeChangeOrdered] = false
