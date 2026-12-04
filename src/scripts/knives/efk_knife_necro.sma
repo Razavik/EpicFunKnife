@@ -432,7 +432,7 @@ new
 	Float:g_fUltraRageUntil[MAX_ENTITIES_NUM + 1], Float:g_fUltraRageReadyAt[MAX_ENTITIES_NUM + 1], bool:g_bUltraBurrowed[MAX_ENTITIES_NUM + 1], bool:g_bUltraHidden[MAX_ENTITIES_NUM + 1], Float:g_fUltraBuryDoneAt[MAX_ENTITIES_NUM + 1], Float:g_fUltraBurrowToggleAt[MAX_ENTITIES_NUM + 1], g_iUltraBurrowMark[MAX_ENTITIES_NUM + 1], Float:g_fUltraWakeUntil[MAX_ENTITIES_NUM + 1],
 	Float:g_fSpitReadyAt[MAX_ENTITIES_NUM + 1], bool:g_bMinionClimb[MAX_ENTITIES_NUM + 1], Float:g_fClimbWallDist[MAX_ENTITIES_NUM + 1], Float:g_vClimbDir[MAX_ENTITIES_NUM + 1][3], Float:g_vClimbFace[MAX_ENTITIES_NUM + 1][3], bool:g_bThinkHeld, bool:g_bMinionDot,
 	g_pShockwaveSpr, g_pBloodSpr, g_pBloodSpraySpr, g_pGibs[5], g_pKnifePMdl,
-	g_pRockGibsMdl, g_pSmokeSpr, g_pFlameSpr, g_pPointSpr, g_pPointRedSpr, g_pPointYellowSpr, g_pLaserbeamSpr
+	g_pRockGibsMdl, g_pFlameSpr, g_pPointSpr, g_pPointRedSpr, g_pPointYellowSpr, g_pLaserbeamSpr
 
 new Float:g_fMinionSidestepUntil[MAX_ENTITIES_NUM + 1], Float:g_vMinionSidestep[MAX_ENTITIES_NUM + 1][3]
 new bool:g_bMinionRiderAttack[MAX_ENTITIES_NUM + 1]
@@ -509,7 +509,6 @@ public plugin_precache()
 	g_pPointRedSpr = precache_model("sprites/next21_efk/npc_point_red.spr")
 	g_pPointYellowSpr = precache_model("sprites/next21_efk/npc_point_yellow.spr")
 	g_pLaserbeamSpr = precache_model("sprites/laserbeam.spr")
-	g_pSmokeSpr = precache_model("sprites/black_smoke3.spr")
 }
 
 new g_trRender
@@ -855,7 +854,6 @@ necro_burrow_effects(const Float:vOrigin[3])
 			continue
 
 		send_msg_TE_BREAKMODEL(vOrigin, Float:{40.0, 40.0, 16.0}, Float:{0.0, 0.0, 40.0}, 30, g_pRockGibsMdl, 20, 30, 0, MSG_ONE_UNRELIABLE, _, iPlayer)
-		send_msg_TE_SMOKE(vOrigin, g_pSmokeSpr, random_num(30, 40), 10, MSG_ONE_UNRELIABLE, _, iPlayer)
 	}
 
 	engfunc(EngFunc_EmitAmbientSound, 0, vOrigin, SOUNDS_ULTRALISK_BURROW[random(sizeof SOUNDS_ULTRALISK_BURROW)], VOL_NORM, ATTN_NORM, 0, PITCH_NORM)
