@@ -2876,29 +2876,18 @@ bool:necro_sidestep_owner(iMinion, iOwner, Float:vOrigin[3], Float:fGameTime, bo
 		g_fMinionSidestepUntil[iMinion] = fUntil
 	}
 
-	new Float:vVelocity[3]
-	xs_vec_sub(g_vMinionSidestep[iMinion], vOrigin, vVelocity)
-	vVelocity[2] = 0.0
-	new Float:fDistance = xs_vec_len(vVelocity)
-	if (fDistance <= 4.0 || fGameTime >= fUntil)
+	new Float:vRemaining[3]
+	xs_vec_sub(g_vMinionSidestep[iMinion], vOrigin, vRemaining)
+	vRemaining[2] = 0.0
+	if (xs_vec_len(vRemaining) <= 16.0 || fGameTime >= fUntil)
 	{
 		g_fMinionSidestepUntil[iMinion] = 0.0
-		get_entvar(iMinion, var_velocity, vVelocity)
-		vVelocity[0] = vVelocity[1] = 0.0
-		set_entvar(iMinion, var_velocity, vVelocity)
-		return false
+		minion_play_idle(iMinion)
+		return true
 	}
 
-	new Float:fSpeed = floatmin(necro_get_move_speed(iMinion), fDistance / 0.05)
-	xs_vec_mul_scalar(vVelocity, fSpeed / fDistance, vVelocity)
-	new Float:vCurrentVelocity[3]
-	get_entvar(iMinion, var_velocity, vCurrentVelocity)
-	vVelocity[2] = vCurrentVelocity[2]
-
 	npc_TurnToTarget(iMinion, vOrigin, g_vMinionSidestep[iMinion])
-	set_entvar(iMinion, var_velocity, vVelocity)
-	necro_set_move_animation(iMinion, bHeavy)
-	set_entvar(iMinion, var_nextthink, fGameTime + 0.05)
+	necro_walk_forward(iMinion, bHeavy, false, fGameTime)
 	return true
 }
 
@@ -3180,6 +3169,11 @@ necro_minion_think(iMinion, bool:bHeavy)
 		return
 	}
 
+	necro_walk_forward(iMinion, bHeavy, bReturning, fGameTime)
+}
+
+necro_walk_forward(iMinion, bool:bHeavy, bool:bReturning, Float:fGameTime)
+{
 	npc_Move(iMinion, necro_get_move_speed(iMinion, bReturning))
 	necro_set_move_animation(iMinion, bHeavy)
 	necro_voice_move(iMinion)
