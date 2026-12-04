@@ -1613,19 +1613,24 @@ necro_request_mode_change(iOwner, iButtons)
 		iMode = bHydra ? MODE_CHANGE_HYDRA : MODE_CHANGE_ULTRALISK
 	}
 
+	if (bHeavy && g_bUltraBurrowed[Player[iOwner][PlrMinionEnt][MINION_SLOT_HEAVY]])
+		return
+
 	new iCount = bHeavy ? 1 : MAX_MINION_SLOTS
-	new bool:bDropped
+	new bool:bWaitForLanding
 	for (new i; i < iCount; i++)
 	{
 		new iMinion = Player[iOwner][PlrMinionEnt][i]
 		if (g_bMinionClimb[iMinion])
 		{
 			necro_drop_from_wall(iMinion)
-			bDropped = true
+			bWaitForLanding = true
 		}
+		else if (bHeavy && !(get_entvar(iMinion, var_flags) & FL_ONGROUND))
+			bWaitForLanding = true
 	}
 
-	if (bDropped)
+	if (bWaitForLanding)
 	{
 		Player[iOwner][PlrModeChangeAfterLanding] = iMode
 		Player[iOwner][PlrModeChangeOrdered] = false
@@ -1663,7 +1668,7 @@ necro_check_mode_change_landing(iOwner)
 	for (new i; i < iCount; i++)
 	{
 		new iMinion = Player[iOwner][PlrMinionEnt][i]
-		if (!(get_entvar(iMinion, var_flags) & FL_ONGROUND))
+		if (g_bMinionClimb[iMinion] || !(get_entvar(iMinion, var_flags) & FL_ONGROUND))
 			return
 	}
 
