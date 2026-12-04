@@ -3287,7 +3287,7 @@ Float:necro_probe_dist(iMinion)
 
 Float:necro_wall_reach(iMinion)
 {
-	return floatmax(CLIMB_WALL_REACH, necro_climb_gap(iMinion) + 8.0)
+	return floatmax(CLIMB_WALL_REACH, (necro_climb_gap(iMinion) - 1.0) * 1.414214 + 8.0)
 }
 
 bool:necro_climb_limited(iMinion)
@@ -3367,7 +3367,7 @@ bool:necro_climb_try(iMinion, const Float:vOrigin[3], const Float:vDestination[3
 	if (!necro_climb_allowed(iMinion))
 		return false
 
-	new Float:vAngles[3], Float:vDir[3], Float:vStart[3], Float:vEnd[3], Float:fFraction, Float:vNormal[3]
+	new Float:vAngles[3], Float:vStart[3], Float:fFraction, Float:vNormal[3]
 	if (vDestination[2] < vOrigin[2] + CLIMB_MARK_MIN_RISE)
 	{
 		if (vDestination[2] < vOrigin[2] - CLIMB_BEYOND_DROP)
@@ -3382,28 +3382,7 @@ bool:necro_climb_try(iMinion, const Float:vOrigin[3], const Float:vDestination[3
 	}
 
 	get_entvar(iMinion, var_angles, vAngles)
-	vDir[0] = floatcos(vAngles[1], degrees)
-	vDir[1] = floatsin(vAngles[1], degrees)
-
-	xs_vec_copy(vOrigin, vStart)
-	vStart[2] += 6.0
-	xs_vec_mul_scalar(vDir, necro_wall_reach(iMinion), vEnd)
-	xs_vec_add(vStart, vEnd, vEnd)
-	engfunc(EngFunc_TraceLine, vStart, vEnd, IGNORE_MONSTERS, iMinion, 0)
-	get_tr2(0, TR_flFraction, fFraction)
-	if (fFraction >= 1.0)
-		return false
-
-	get_tr2(0, TR_vecPlaneNormal, vNormal)
-	if (floatabs(vNormal[2]) > 0.3)
-		return false
-
-	vStart[2] = vOrigin[2] + CLIMB_MIN_WALL_HEIGHT
-	xs_vec_mul_scalar(vDir, necro_wall_reach(iMinion), vEnd)
-	xs_vec_add(vStart, vEnd, vEnd)
-	engfunc(EngFunc_TraceLine, vStart, vEnd, IGNORE_MONSTERS, iMinion, 0)
-	get_tr2(0, TR_flFraction, fFraction)
-	if (fFraction >= 1.0)
+	if (!necro_climb_probe_wall(iMinion, vOrigin, vAngles[1], vNormal))
 		return false
 
 	vNormal[2] = 0.0
@@ -3422,6 +3401,59 @@ bool:necro_climb_try(iMinion, const Float:vOrigin[3], const Float:vDestination[3
 	set_entvar(iMinion, var_gravity, CLIMB_NO_GRAVITY)
 	set_entvar(iMinion, var_flags, get_entvar(iMinion, var_flags) & ~FL_ONGROUND)
 	return true
+}
+
+bool:necro_climb_probe_wall(iMinion, const Float:vOrigin[3], Float:fYaw, Float:vNormal[3])
+{
+	static const Float:fYawOffsets[] = {0.0, -60.0, 60.0}
+	new Float:vApproach[3], Float:vDir[3], Float:vStart[3], Float:vEnd[3]
+	new Float:vLowHit[3], Float:vHighHit[3], Float:vHighNormal[3], Float:fFraction
+	new Float:fReach = necro_wall_reach(iMinion)
+	vApproach[0] = floatcos(fYaw, degrees)
+	vApproach[1] = floatsin(fYaw, degrees)
+
+	for (new i; i < sizeof fYawOffsets; i++)
+	{
+		new Float:fProbeYaw = fYaw + fYawOffsets[i]
+		vDir[0] = floatcos(fProbeYaw, degrees)
+		vDir[1] = floatsin(fProbeYaw, degrees)
+		xs_vec_copy(vOrigin, vStart)
+		vStart[2] += 6.0
+		xs_vec_mul_scalar(vDir, fReach + 8.0, vEnd)
+		xs_vec_add(vStart, vEnd, vEnd)
+		engfunc(EngFunc_TraceLine, vStart, vEnd, IGNORE_MONSTERS, iMinion, 0)
+		get_tr2(0, TR_flFraction, fFraction)
+		if (fFraction >= 1.0 || get_tr2(0, TR_StartSolid))
+			continue
+
+		get_tr2(0, TR_vecPlaneNormal, vNormal)
+		if (floatabs(vNormal[2]) > 0.3 || xs_vec_dot(vApproach, vNormal) >= -0.1)
+			continue
+
+		get_tr2(0, TR_vecEndPos, vLowHit)
+		xs_vec_sub(vStart, vLowHit, vEnd)
+		if (xs_vec_dot(vEnd, vNormal) >= fReach - 1.0)
+			continue
+
+		vStart[2] = vOrigin[2] + CLIMB_MIN_WALL_HEIGHT
+		xs_vec_mul_scalar(vDir, fReach + 8.0, vEnd)
+		xs_vec_add(vStart, vEnd, vEnd)
+		engfunc(EngFunc_TraceLine, vStart, vEnd, IGNORE_MONSTERS, iMinion, 0)
+		get_tr2(0, TR_flFraction, fFraction)
+		if (fFraction >= 1.0 || get_tr2(0, TR_StartSolid))
+			continue
+
+		get_tr2(0, TR_vecPlaneNormal, vHighNormal)
+		if (xs_vec_dot(vNormal, vHighNormal) < 0.9)
+			continue
+
+		get_tr2(0, TR_vecEndPos, vHighHit)
+		xs_vec_sub(vHighHit, vLowHit, vHighHit)
+		if (floatabs(xs_vec_dot(vHighHit, vNormal)) <= 4.0)
+			return true
+	}
+
+	return false
 }
 
 necro_climb_set_angles(iMinion, const Float:vForward[3])
