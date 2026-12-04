@@ -3234,7 +3234,8 @@ bool:necro_climb_allowed(iMinion)
 	if (!necro_find_minion_slot(iMinion, iOwner, iSlot) || iSlot < 0)
 		return true
 
-	return bool:(Player[iOwner][PlrNpcAction][iSlot] == NPC_ACTION_FOLLOW)
+	new NpcAction:iAction = Player[iOwner][PlrNpcAction][iSlot]
+	return bool:(iAction == NPC_ACTION_FOLLOW || iAction == NPC_ACTION_MOVE)
 }
 
 bool:necro_climb_expired(iMinion)
