@@ -175,6 +175,7 @@ new const SOUND_SOUL[] = "next21_efk/soul_pulse.wav"
 #define CLIMB_BEYOND_DROP	150.0
 #define CLIMB_VAULT_SPEED	260.0
 #define CLIMB_VAULT_LIFT	140.0
+#define CLIMB_DROP_THINK_DELAY	0.3
 #define CLIMB_NO_GRAVITY	0.00001
 
 #define MINION_CHILL_SPEED_MUL		0.4
@@ -424,6 +425,7 @@ enum _:PlayerData
 	bool:PlrHydraForm,
 	bool:PlrModeChangeHydra,
 	NecroModeChange:PlrModeChangeAfterLanding,
+	Float:PlrModeChangeLandingAt,
 	PlrSouls
 }
 
@@ -1281,7 +1283,7 @@ bool:necro_find_minion_slot(iEnt, &iOwner, &iSlot)
 
 necro_tick(iPlayer, Float:fGameTime)
 {
-	necro_check_mode_change_landing(iPlayer)
+	necro_check_mode_change_landing(iPlayer, fGameTime)
 
 	if (Player[iPlayer][PlrModeChangeAt] > 0.0 && Player[iPlayer][PlrModeChangeAt] <= fGameTime)
 	{
@@ -1626,13 +1628,14 @@ necro_request_mode_change(iOwner, iButtons)
 			necro_drop_from_wall(iMinion)
 			bWaitForLanding = true
 		}
-		else if (bHeavy && !(get_entvar(iMinion, var_flags) & FL_ONGROUND))
+		else if (bHeavy && !necro_mode_change_grounded(iMinion))
 			bWaitForLanding = true
 	}
 
 	if (bWaitForLanding)
 	{
 		Player[iOwner][PlrModeChangeAfterLanding] = iMode
+		Player[iOwner][PlrModeChangeLandingAt] = get_gametime() + CLIMB_DROP_THINK_DELAY
 		Player[iOwner][PlrModeChangeOrdered] = false
 		Player[iOwner][PlrModeChangeAt] = 0.0
 		arrayset(Player[iOwner][PlrMinionJumpUntil], 0.0, MAX_MINION_SLOTS)
@@ -1652,10 +1655,32 @@ necro_apply_mode_change(iOwner, NecroModeChange:iMode)
 		necro_swap_heavy(iOwner, iMode == MODE_CHANGE_HYDRA)
 }
 
-necro_check_mode_change_landing(iOwner)
+bool:necro_mode_change_grounded(iMinion)
+{
+	if (g_bMinionClimb[iMinion] || !(get_entvar(iMinion, var_flags) & FL_ONGROUND))
+		return false
+
+	new Float:vStart[3], Float:vEnd[3], Float:vNormal[3], Float:fFraction
+	get_entvar(iMinion, var_origin, vStart)
+	xs_vec_copy(vStart, vEnd)
+	vStart[2] += 2.0
+	vEnd[2] -= 4.0
+	engfunc(EngFunc_TraceMonsterHull, iMinion, vStart, vEnd, IGNORE_MONSTERS, iMinion, 0)
+	get_tr2(0, TR_flFraction, fFraction)
+	get_tr2(0, TR_vecPlaneNormal, vNormal)
+	if (!get_tr2(0, TR_StartSolid) && fFraction < 1.0 && vNormal[2] >= 0.7)
+		return true
+
+	engfunc(EngFunc_TraceLine, vStart, vEnd, IGNORE_MONSTERS, iMinion, 0)
+	get_tr2(0, TR_flFraction, fFraction)
+	get_tr2(0, TR_vecPlaneNormal, vNormal)
+	return bool:(!get_tr2(0, TR_StartSolid) && fFraction < 1.0 && vNormal[2] >= 0.7)
+}
+
+necro_check_mode_change_landing(iOwner, Float:fGameTime)
 {
 	new NecroModeChange:iMode = Player[iOwner][PlrModeChangeAfterLanding]
-	if (iMode == MODE_CHANGE_NONE)
+	if (iMode == MODE_CHANGE_NONE || fGameTime < Player[iOwner][PlrModeChangeLandingAt])
 		return
 
 	if (!necro_form_complete(iOwner))
@@ -1668,7 +1693,7 @@ necro_check_mode_change_landing(iOwner)
 	for (new i; i < iCount; i++)
 	{
 		new iMinion = Player[iOwner][PlrMinionEnt][i]
-		if (g_bMinionClimb[iMinion] || !(get_entvar(iMinion, var_flags) & FL_ONGROUND))
+		if (!necro_mode_change_grounded(iMinion))
 			return
 	}
 
@@ -3066,8 +3091,14 @@ necro_minion_think(iMinion, bool:bHeavy)
 
 	if (Player[iOwner][PlrModeChangeAfterLanding] != MODE_CHANGE_NONE)
 	{
-		if (get_entvar(iMinion, var_flags) & FL_ONGROUND)
-			minion_halt(iMinion)
+		new iFlags = get_entvar(iMinion, var_flags)
+		if (iFlags & FL_ONGROUND)
+		{
+			if (necro_mode_change_grounded(iMinion))
+				minion_halt(iMinion)
+			else
+				set_entvar(iMinion, var_flags, iFlags & ~FL_ONGROUND)
+		}
 
 		minion_play_idle(iMinion)
 		return
@@ -3364,7 +3395,7 @@ necro_drop_from_wall(iMinion)
 	necro_climb_end(iMinion)
 	set_entvar(iMinion, var_velocity, vPush)
 	set_entvar(iMinion, var_flags, get_entvar(iMinion, var_flags) & ~FL_ONGROUND)
-	set_entvar(iMinion, var_nextthink, get_gametime() + 0.3)
+	set_entvar(iMinion, var_nextthink, get_gametime() + CLIMB_DROP_THINK_DELAY)
 }
 
 bool:necro_climb_try(iMinion, const Float:vOrigin[3], const Float:vDestination[3])
