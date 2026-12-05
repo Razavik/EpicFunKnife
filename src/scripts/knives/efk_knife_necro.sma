@@ -115,7 +115,7 @@ new const SOUND_SOUL[] = "next21_efk/soul_pulse.wav"
 #define MINION_REGEN_DELAY		5.0
 #define MINION_REGEN_RATE		5.0
 
-#define HEAVY_HEALTH			180.0
+#define ULTRALISK_HEALTH		140.0
 #define HEAVY_MIN_DAMAGE		30.0
 #define HEAVY_MAX_DAMAGE		40.0
 #define HEAVY_ATTACK_RANGE	90.0
@@ -130,8 +130,10 @@ new const SOUND_SOUL[] = "next21_efk/soul_pulse.wav"
 #define HYDRA_HULL_RADIUS	18.0
 #define ULTRALISK_RAGE_TIME	3.5
 #define ULTRALISK_RAGE_COOLDOWN	15.0
-#define ULTRALISK_RAGE_SPEED	320.0
-#define ULTRALISK_RAGE_ATTACK_INTERVAL	0.6
+#define ULTRALISK_SPEED		220.0
+#define ULTRALISK_RAGE_SPEED	270.0
+#define ULTRALISK_RAGE_ATTACK_INTERVAL	0.5
+#define ULTRALISK_RAGE_HEALTH_COST	50.0
 #define ULTRALISK_BURROW_TOGGLE_PAUSE	1.5
 #define ULTRALISK_WAKE_TIME	1.9
 #define ULTRALISK_BURY_TIME	1.0
@@ -799,6 +801,11 @@ necro_ultralisk_rage(iPlayer)
 	if (g_fUltraRageReadyAt[iMinion] > fGameTime)
 		return
 
+	new Float:fHealth = Float:get_entvar(iMinion, var_health)
+	if (fHealth <= ULTRALISK_RAGE_HEALTH_COST)
+		return
+
+	set_entvar(iMinion, var_health, fHealth - ULTRALISK_RAGE_HEALTH_COST)
 	if (necro_minion_is_frozen(iMinion))
 		necro_minion_unfreeze(iMinion)
 	g_fMinionHoldUntil[iMinion] = 0.0
@@ -1252,6 +1259,9 @@ Float:necro_get_move_speed(iMinion, bool:bReturning=false)
 		return ULTRALISK_RAGE_SPEED
 
 	new Float:fSpeed = bReturning ? MINION_RETURN_SPEED : MINION_SPEED
+	if (get_entvar(iMinion, var_npctype) == 1)
+		fSpeed = ULTRALISK_SPEED
+
 	new Float:fMul = 1.0
 	if (necro_minion_is_chilled(iMinion))
 		fMul = MINION_CHILL_SPEED_MUL
@@ -1744,7 +1754,7 @@ bool:necro_finish_mode_change(iOwner)
 	new bool:bHydra = Player[iOwner][PlrModeChangeHydra]
 	Player[iOwner][PlrModeChangeHydra] = false
 
-	new Float:fNewMax = bHydra ? HYDRA_HEALTH : HEAVY_HEALTH
+	new Float:fNewMax = bHydra ? HYDRA_HEALTH : ULTRALISK_HEALTH
 	new Float:fHealth = floatmin(fNewMax, Float:get_entvar(iZerglingA, var_health) + Float:get_entvar(iZerglingB, var_health))
 
 	new Float:fModeCharge = (Player[iOwner][PlrMinionCharge][0] + Player[iOwner][PlrMinionCharge][1]) / 2.0
@@ -1834,7 +1844,7 @@ bool:necro_swap_heavy(iOwner, bool:bHydra)
 	get_entvar(iOld, var_angles, vAngles)
 	vAngles[0] = vAngles[2] = 0.0
 
-	new Float:fNewMax = bHydra ? HYDRA_HEALTH : HEAVY_HEALTH
+	new Float:fNewMax = bHydra ? HYDRA_HEALTH : ULTRALISK_HEALTH
 	new Float:fHealth = floatmin(fNewMax, Float:get_entvar(iOld, var_health))
 	new Float:fCharge = Player[iOwner][PlrMinionCharge][MINION_SLOT_HEAVY]
 
@@ -2686,7 +2696,7 @@ Float:necro_minion_max_health(iMinion)
 	new iType = get_entvar(iMinion, var_npctype)
 	if (!iType)
 		return ZERGLING_HEALTH
-	return iType == 2 ? HYDRA_HEALTH : HEAVY_HEALTH
+	return iType == 2 ? HYDRA_HEALTH : ULTRALISK_HEALTH
 }
 
 necro_set_move_animation(iEnt, bool:bHeavy)
@@ -4860,7 +4870,7 @@ create_heavy(Float:vOrigin[3], Float:vAngles[3], Float:fHealth, iOwner, bool:bHy
 	set_entvar(iHeavyEnt, var_rendermode, kRenderNormal)
 
 	set_entvar(iHeavyEnt, var_takedamage, 1.0)
-	set_entvar(iHeavyEnt, var_health, fHealth > 0.0 ? fHealth : (bHydra ? HYDRA_HEALTH : HEAVY_HEALTH))
+	set_entvar(iHeavyEnt, var_health, fHealth > 0.0 ? fHealth : (bHydra ? HYDRA_HEALTH : ULTRALISK_HEALTH))
 
 	set_entvar(iHeavyEnt, var_classname, _CLASSNAME_MINION)
 	set_entvar(iHeavyEnt, var_impulse, IMPULSE_MINION)
