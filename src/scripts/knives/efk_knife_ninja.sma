@@ -49,8 +49,12 @@ new const MODEL_P_KNIFE[] = "models/next21_efk/p_ninja_knife.mdl"
 new const MODEL_SHADOW_CLONE[] = "models/next21_efk/ninja_shadow_v1.mdl"
 new const MODEL_SHADOW_KNIFE[] = "models/next21_efk/p_ninja_shadow_v1.mdl"
 new const SPRITE_SHADOW_AURA[] = "sprites/next21_efk/ninja_shadow_aura_v1.spr"
-new const SPRITE_SHADOW_ORB[] = "sprites/next21_efk/ninja_shadow_orb_v1.spr"
-new const SPRITE_SHADOW_IMPACT[] = "sprites/next21_efk/ninja_shadow_impact_v1.spr"
+new const SPRITE_SHADOW_ORB[] = "sprites/next21_efk/ninja_shadow_orb_v2.spr"
+new const SPRITE_SHADOW_IMPACT[] = "sprites/next21_efk/ninja_shadow_impact_v2.spr"
+new const SPRITE_SHADOW_CUT[] = "sprites/next21_efk/ninja_shadow_cut_v2.spr"
+new const SOUND_SHADOW_CAST[] = "next21_efk/ninja_shadow_cast_v2.wav"
+new const SOUND_SHADOW_IMPACT[] = "next21_efk/ninja_shadow_impact_v2.wav"
+#define SHADOW_BURST_FLAGS (TE_EXPLFLAG_NODLIGHTS | TE_EXPLFLAG_NOSOUND | TE_EXPLFLAG_NOPARTICLES)
 #define CLASSNAME_SHADOW_ORB "next21_ninja_shadow_orb"
 #define SHADOW_ORB_DISTANCE 400.0
 #define SHADOW_ORB_SPEED 600.0
@@ -65,6 +69,8 @@ new const SPRITE_SHADOW_IMPACT[] = "sprites/next21_efk/ninja_shadow_impact_v1.sp
 #define SHADOW_CLONE_LIFE	10.0
 #define SHADOW_CLONE_SPREAD_TIME	0.3
 #define SHADOW_CLONE_THINK_INTERVAL	0.02
+#define SHADOW_FADE_TIME	0.45
+#define SHADOW_AIM_INTERVAL	0.05
 #define SHADOW_AIM_RADIUS		96.0
 #define SHADOW_JUMP_COOLDOWN	0.1
 #define SHADOW_AURA_INTERVAL	0.20
@@ -110,7 +116,7 @@ new const NINJA_MODE_NAMES[][] =
 #define var_shadow_auratime		var_fuser4
 #define var_shadow_startorigin		var_vuser1
 #define var_shadow_endorigin		var_vuser2
-#define var_shadow_hull			var_iuser3
+#define var_shadow_knife			var_iuser3
 
 enum _:Player_Properties
 {
@@ -125,6 +131,7 @@ enum _:Player_Properties
 	FakeKnife,
 	FakeHat,
 	CanSwap,
+	ShadowAimedClone,
 	ShadowPendingClone,
 	bool:ShadowUsePressed,
 	bool:ShadowFovClient,
@@ -142,6 +149,8 @@ enum _:Player_Properties_F
 	Float:FakeRenderDalay,
 	Float:FakeAttackDalay,
 	Float:FakeStepDelay,
+	Float:ShadowAimTime,
+	Float:ShadowLastExpiry,
 	Float:ShadowJumpTime,
 	Float:ShadowFovEndTime,
 	Float:ShadowFovUpdateTime,
@@ -154,7 +163,7 @@ new g_iKnifeId,
 g_player_data[MAX_PLAYERS][Player_Properties], Float:g_player_data_f[32][Player_Properties_F],
 Float:g_vShadowCloneOrigins[MAX_PLAYERS + 1][3][3], bool:g_bShadowClonePositionValid[MAX_PLAYERS + 1][3],
 sprIllusion, g_pKnifeVStr, g_pKnifeInvisVStr, g_pKnifePMdl,
-g_pShadowKnife, g_pShadowAura, g_pShadowImpact
+g_pShadowKnife, g_pShadowAura, g_pShadowImpact, g_pShadowCut, g_pShadowBeam
 
 public plugin_precache()
 {
@@ -168,6 +177,10 @@ public plugin_precache()
 	g_pShadowAura = precache_model(SPRITE_SHADOW_AURA)
 	precache_model(SPRITE_SHADOW_ORB)
 	g_pShadowImpact = precache_model(SPRITE_SHADOW_IMPACT)
+	g_pShadowCut = precache_model(SPRITE_SHADOW_CUT)
+	g_pShadowBeam = precache_model("sprites/laserbeam.spr")
+	precache_sound(SOUND_SHADOW_CAST)
+	precache_sound(SOUND_SHADOW_IMPACT)
 
 	precache_sound(SOUND_KNIFE_HIT1)
 	precache_sound(SOUND_KNIFE_STAB)
@@ -220,6 +233,7 @@ public plugin_init()
 	register_impulse(100, "fw_PlayerFlashlight")
 
 	register_forward(FM_EmitSound, "fw_EmitSound")
+	register_forward(FM_AddToFullPack, "fw_ShadowFullPack_Post", true)
 }
 
 public client_putinserver(iPlayer)
@@ -281,6 +295,13 @@ public fw_PostThink(iPlayer)
 	shadow_update_fov(iPlayer, fGameTime)
 	if (Player[iPlayer][Mode] == NINJA_MODE_SHADOW)
 	{
+		if (!Player[iPlayer][ShadowPendingClone] && fGameTime >= PlayerF[iPlayer][ShadowAimTime]
+			&& fGameTime < PlayerF[iPlayer][ShadowLastExpiry])
+		{
+			PlayerF[iPlayer][ShadowAimTime] = fGameTime + SHADOW_AIM_INTERVAL
+			Player[iPlayer][ShadowAimedClone] = shadow_can_jump(iPlayer) ? shadow_get_jump_target(iPlayer) : 0
+		}
+
 		new iButtons = get_entvar(iPlayer, var_button)
 		if (!(iButtons & IN_USE))
 			Player[iPlayer][ShadowUsePressed] = false
@@ -752,14 +773,30 @@ ninja_cycle_mode(iPlayer)
 	Player[iPlayer][ShadowUsePressed] = false
 	Player[iPlayer][ShadowPendingClone] = 0
 	Player[iPlayer][Mode] = (Player[iPlayer][Mode] + 1) % 3
-	log_amx("[NinjaShadow] mode changed: player=%d mode=%d", iPlayer, Player[iPlayer][Mode])
+	Player[iPlayer][ShadowAimedClone] = 0
 	ninja_update_ability_target(iPlayer)
 }
 
 public fw_EmitSound(iEnt, channel, const sample[])
 {
-	return (iEnt <= MaxClients && Player[iEnt][FakeSkeleton] && equal(sample[7], "wpn_denyselect.wav"))
-		? FMRES_SUPERCEDE : FMRES_IGNORED
+	if (1 <= iEnt <= MaxClients && (Player[iEnt][FakeSkeleton] || Player[iEnt][ShadowAimedClone])
+		&& equal(sample, "common/wpn_denyselect.wav"))
+		return FMRES_SUPERCEDE
+
+	return FMRES_IGNORED
+}
+
+public fw_ShadowFullPack_Post(es, e, ent, host, hostflags, player)
+{
+	if (player || !ent || !(1 <= host <= MaxClients) || ent != Player[host][ShadowAimedClone]
+		|| get_entvar(ent, var_impulse) != IMPULSE_NINJA_SHADOW
+		|| get_entvar(ent, var_owner) != host || get_entvar(ent, var_rendermode) != kRenderNormal)
+		return FMRES_IGNORED
+
+	set_es(es, ES_RenderFx, kRenderFxGlowShell)
+	set_es(es, ES_RenderColor, {88, 75, 186})
+	set_es(es, ES_RenderAmt, Player[host][ShadowPendingClone] == ent ? 7 : 3)
+	return FMRES_IGNORED
 }
 
 public efk_status_draw(iPlayer, iSubject, iKnifeId)
@@ -1038,7 +1075,7 @@ shadow_launch_orb(iPlayer)
 	set_entvar(iOrb, var_movetype, MOVETYPE_NOCLIP)
 	set_entvar(iOrb, var_solid, SOLID_NOT)
 	set_entvar(iOrb, var_rendermode, kRenderTransAdd)
-	set_entvar(iOrb, var_renderamt, 180.0)
+	set_entvar(iOrb, var_renderamt, 206.0)
 	set_entvar(iOrb, var_scale, SHADOW_ORB_SCALE)
 	set_entvar(iOrb, var_frame, 0.0)
 	set_entvar(iOrb, var_vuser1, vDirection)
@@ -1050,6 +1087,7 @@ shadow_launch_orb(iPlayer)
 	set_entvar(iOrb, var_fuser2, get_gametime())
 	set_entvar(iOrb, var_nextthink, get_gametime() + SHADOW_ORB_INTERVAL)
 	SetThink(iOrb, "shadow_orb_think")
+	emit_sound(iPlayer, CHAN_WEAPON, SOUND_SHADOW_CAST, 0.65, ATTN_NORM, 0, random_num(97, 103))
 	return PLUGIN_CONTINUE
 }
 
@@ -1059,7 +1097,7 @@ public shadow_orb_think(iOrb)
 	if (!is_user_alive(iOwner) || get_user_userid(iOwner) != get_entvar(iOrb, var_iuser1)
 		|| Player[iOwner][Knife] != g_iKnifeId || get_member_game(m_bRoundTerminating))
 	{
-		shadow_orb_burst(iOrb)
+		shadow_orb_burst(iOrb, false)
 		return
 	}
 
@@ -1083,6 +1121,9 @@ public shadow_orb_think(iOrb)
 	new bool:bHit = fFraction < 1.0 || bStartSolid
 	new Float:vHit[3], iTarget
 	get_tr2(iTrace, TR_vecEndPos, vHit)
+	new Float:vNormal[3]
+	if (bHit && !bStartSolid)
+		get_tr2(iTrace, TR_vecPlaneNormal, vNormal)
 	for (new iPlayer = 1; iPlayer <= MaxClients; iPlayer++)
 	{
 		if (!is_user_alive(iPlayer) || iPlayer == iOwner
@@ -1107,10 +1148,16 @@ public shadow_orb_think(iOrb)
 
 	if (bHit)
 	{
-		engfunc(EngFunc_SetOrigin, iOrb, vHit)
 		if (iTarget)
 			shadow_spawn_clones(iOwner, iTarget)
-		shadow_orb_burst(iOrb)
+		else if (!bStartSolid)
+		{
+			// Keep the billboard on the visible side of the impact plane.
+			xs_vec_mul_scalar(vNormal, 3.0, vNormal)
+			xs_vec_add(vHit, vNormal, vHit)
+		}
+		engfunc(EngFunc_SetOrigin, iOrb, vHit)
+		shadow_orb_burst(iOrb, iTarget != 0)
 		return
 	}
 
@@ -1118,14 +1165,15 @@ public shadow_orb_think(iOrb)
 	if (fRemaining <= 0.0)
 	{
 		engfunc(EngFunc_SetOrigin, iOrb, vEnd)
-		shadow_orb_burst(iOrb)
+		shadow_orb_burst(iOrb, false)
 		return
 	}
 
 	set_entvar(iOrb, var_vuser2, vEnd)
 	set_entvar(iOrb, var_fuser1, fRemaining)
 	set_entvar(iOrb, var_fuser2, fNow)
-	set_entvar(iOrb, var_frame, float((floatround(fNow * 24.0, floatround_floor)) % SHADOW_ORB_FRAMES))
+	new Float:fFlightTime = (SHADOW_ORB_DISTANCE - fRemaining) / SHADOW_ORB_SPEED
+	set_entvar(iOrb, var_frame, float(floatround(fFlightTime * 36.0, floatround_floor) % SHADOW_ORB_FRAMES))
 	set_entvar(iOrb, var_nextthink, fNow + SHADOW_ORB_INTERVAL)
 }
 
@@ -1177,13 +1225,12 @@ bool:shadow_trace_player(const Float:vStart[3], const Float:vEnd[3], iPlayer, &F
 	return shadow_segment_box(vStart, vEnd, vMins, vMaxs, fFraction)
 }
 
-shadow_orb_burst(iOrb)
+shadow_orb_burst(iOrb, bool:bEnemy)
 {
 	new Float:vOrigin[3]
 	get_entvar(iOrb, var_origin, vOrigin)
-	send_msg_TE_EXPLOSION(vOrigin, g_pShadowImpact, 4, 36,
-		TE_EXPLFLAG_NODLIGHTS | TE_EXPLFLAG_NOSOUND | TE_EXPLFLAG_NOPARTICLES,
-		MSG_PVS, vOrigin)
+	send_msg_TE_EXPLOSION(vOrigin, g_pShadowImpact, bEnemy ? 5 : 3, 36, SHADOW_BURST_FLAGS, MSG_PVS, vOrigin)
+	emit_sound(iOrb, CHAN_BODY, SOUND_SHADOW_IMPACT, bEnemy ? 0.75 : 0.45, ATTN_NORM, 0, bEnemy ? 100 : 115)
 	rg_remove_entity(iOrb)
 }
 
@@ -1192,18 +1239,11 @@ shadow_spawn_clones(iPlayer, iTarget)
 	if (!shadow_calculate_origins(iPlayer, iTarget))
 		return
 
-	new iHull = HULL_HUMAN
-	new iCreated
 	for (new i; i < 3; i++)
 	{
-		if (g_bShadowClonePositionValid[iPlayer][i]
-			&& shadow_is_hull_vacant(g_vShadowCloneOrigins[iPlayer][i], iHull, iPlayer))
-		{
-			if (shadow_create_clone(iPlayer, iTarget, g_vShadowCloneOrigins[iPlayer][i]))
-				iCreated++
-		}
+		if (g_bShadowClonePositionValid[iPlayer][i])
+			shadow_create_clone(iPlayer, iTarget, g_vShadowCloneOrigins[iPlayer][i])
 	}
-	log_amx("[NinjaShadow] spawn result: player=%d target=%d created=%d", iPlayer, iTarget, iCreated)
 }
 
 bool:shadow_can_jump(iPlayer)
@@ -1224,6 +1264,18 @@ shadow_get_jump_origin(iPlayer, iClone, Float:vOrigin[3])
 	vOrigin[2] -= SHADOW_CLONE_FOOT_OFFSET + vMins[2]
 }
 
+shadow_get_jump_target(iPlayer)
+{
+	new iClone = shadow_get_aimed_clone(iPlayer)
+	if (is_nullent(iClone))
+		return 0
+
+	new Float:vNewOrigin[3]
+	shadow_get_jump_origin(iPlayer, iClone, vNewOrigin)
+	new iHull = get_entvar(iPlayer, var_flags) & FL_DUCKING ? HULL_HEAD : HULL_HUMAN
+	return shadow_is_hull_vacant(vNewOrigin, iHull, iPlayer) ? iClone : 0
+}
+
 shadow_jump(iPlayer)
 {
 	if (!shadow_can_jump(iPlayer) || Player[iPlayer][ShadowPendingClone])
@@ -1233,14 +1285,9 @@ shadow_jump(iPlayer)
 	if (fGameTime < PlayerF[iPlayer][ShadowJumpTime])
 		return PLUGIN_HANDLED
 
-	new iClone = shadow_get_aimed_clone(iPlayer)
-	if (is_nullent(iClone))
-		return PLUGIN_HANDLED
-
-	new Float:vNewOrigin[3]
-	shadow_get_jump_origin(iPlayer, iClone, vNewOrigin)
-	new iHull = get_entvar(iPlayer, var_flags) & FL_DUCKING ? HULL_HEAD : HULL_HUMAN
-	if (!shadow_is_hull_vacant(vNewOrigin, iHull, iPlayer))
+	new iClone = shadow_get_jump_target(iPlayer)
+	Player[iPlayer][ShadowAimedClone] = iClone
+	if (!iClone)
 		return PLUGIN_HANDLED
 
 	Player[iPlayer][ShadowPendingClone] = iClone
@@ -1255,6 +1302,8 @@ shadow_finish_jump(iPlayer)
 {
 	new iClone = Player[iPlayer][ShadowPendingClone]
 	Player[iPlayer][ShadowPendingClone] = 0
+	Player[iPlayer][ShadowAimedClone] = 0
+	PlayerF[iPlayer][ShadowAimTime] = 0.0
 	if (!shadow_can_jump(iPlayer) || is_nullent(iClone)
 		|| get_entvar(iClone, var_impulse) != IMPULSE_NINJA_SHADOW
 		|| get_entvar(iClone, var_owner) != iPlayer
@@ -1284,6 +1333,11 @@ shadow_finish_jump(iPlayer)
 
 	send_msg_TE_SMOKE(vOldOrigin, g_pShadowAura, 7, 40, MSG_PVS, vOldOrigin)
 	send_msg_TE_SMOKE(vNewOrigin, g_pShadowAura, 7, 40, MSG_PVS, vNewOrigin)
+	send_msg_TE_EXPLOSION(vOldOrigin, g_pShadowCut, 5, 40, SHADOW_BURST_FLAGS, MSG_PVS, vOldOrigin)
+	send_msg_TE_BEAMPOINTS(vOldOrigin, vNewOrigin, g_pShadowBeam, 0, 0, 2, 14, 0,
+		{108, 86, 211}, 115, 0, MSG_PVS, vOldOrigin)
+	send_msg_TE_BEAMPOINTS(vOldOrigin, vNewOrigin, g_pShadowBeam, 0, 0, 1, 4, 0,
+		{205, 231, 255}, 200, 0, MSG_PVS, vOldOrigin)
 
 	engfunc(EngFunc_EmitSound, iPlayer, CHAN_WEAPON,
 		bHit ? SOUND_KNIFE_HIT1 : (random(2) ? SOUND_KNIFE_SLASH1 : SOUND_KNIFE_SLASH2),
@@ -1482,7 +1536,6 @@ bool:shadow_calculate_origins(iPlayer, iTarget)
 		get_tr2(iTrace, TR_flFraction, fFraction)
 		if (fFraction >= 1.0)
 		{
-			log_amx("[NinjaShadow] placement failed: player=%d target=%d index=%d reason=no_floor", iPlayer, iTarget, i)
 			free_tr2(iTrace)
 			continue
 		}
@@ -1492,28 +1545,14 @@ bool:shadow_calculate_origins(iPlayer, iTarget)
 
 		new Float:fFloorDelta = floatabs(g_vShadowCloneOrigins[iPlayer][i][2] - vOrigin[2])
 		if (fFloorDelta > 64.0)
-		{
-			log_amx("[NinjaShadow] placement failed: player=%d target=%d index=%d reason=floor_delta delta=%d",
-				iPlayer, iTarget, i, floatround(fFloorDelta, floatround_floor))
 			continue
-		}
 
 		g_vShadowCloneOrigins[iPlayer][i][2] += SHADOW_CLONE_FOOT_OFFSET + 1.0
-		new iHull = HULL_HUMAN
-		if (!shadow_is_hull_vacant(g_vShadowCloneOrigins[iPlayer][i], iHull, iPlayer))
-		{
-			log_amx("[NinjaShadow] placement failed: player=%d target=%d index=%d reason=hull_blocked",
-				iPlayer, iTarget, i)
+		if (!shadow_is_hull_vacant(g_vShadowCloneOrigins[iPlayer][i], HULL_HUMAN, iPlayer))
 			continue
-		}
 
 		g_bShadowClonePositionValid[iPlayer][i] = true
 		iValidPositions++
-		log_amx("[NinjaShadow] placement OK: player=%d target=%d index=%d origin=(%d,%d,%d)",
-			iPlayer, iTarget, i,
-			floatround(g_vShadowCloneOrigins[iPlayer][i][0], floatround_floor),
-			floatround(g_vShadowCloneOrigins[iPlayer][i][1], floatround_floor),
-			floatround(g_vShadowCloneOrigins[iPlayer][i][2], floatround_floor))
 	}
 
 	return iValidPositions > 0
@@ -1536,16 +1575,12 @@ shadow_create_clone(iOwner, iTarget, const Float:vOrigin[3])
 	xs_vec_copy(vOrigin, vTraceEnd)
 	if (is_wall_between(vStartOrigin, vTraceEnd, iOwner))
 	{
-		log_amx("[NinjaShadow] clone skipped: owner=%d target=%d reason=spread_wall", iOwner, iTarget)
 		rg_remove_entity(iClone)
 		return NULLENT
 	}
 	xs_vec_sub(vTargetOrigin, vOrigin, vLookDirection)
 	vector_to_angle(vLookDirection, vAngles)
 	vAngles[2] = 0.0
-
-	new iHull = HULL_HUMAN
-	new iSeq = SHADOW_SEQ_STAND
 
 	engfunc(EngFunc_SetModel, iClone, MODEL_SHADOW_CLONE)
 	engfunc(EngFunc_SetOrigin, iClone, vStartOrigin)
@@ -1557,7 +1592,7 @@ shadow_create_clone(iOwner, iTarget, const Float:vOrigin[3])
 	set_entvar(iClone, var_team, get_member(iOwner, m_iTeam))
 	set_entvar(iClone, var_origin, vStartOrigin)
 	set_entvar(iClone, var_angles, vAngles)
-	set_entvar(iClone, var_sequence, iSeq)
+	set_entvar(iClone, var_sequence, SHADOW_SEQ_STAND)
 	set_entvar(iClone, var_frame, 0.0)
 	set_entvar(iClone, var_framerate, 1.0)
 	set_entvar(iClone, var_animtime, fGameTime)
@@ -1565,30 +1600,28 @@ shadow_create_clone(iOwner, iTarget, const Float:vOrigin[3])
 	set_entvar(iClone, var_skin, get_entvar(iOwner, var_skin))
 	set_entvar(iClone, var_shadow_startorigin, vStartOrigin)
 	set_entvar(iClone, var_shadow_endorigin, vOrigin)
-	set_entvar(iClone, var_shadow_hull, iHull)
 	set_entvar(iClone, var_shadow_spread_starttime, fGameTime)
 	set_entvar(iClone, var_shadow_spread_endtime, fGameTime + SHADOW_CLONE_SPREAD_TIME)
 	set_entvar(iClone, var_movetype, MOVETYPE_NOCLIP)
 	set_entvar(iClone, var_solid, SOLID_NOT)
 	set_entvar(iClone, var_takedamage, DAMAGE_NO)
-	set_entvar(iClone, var_rendermode, kRenderNormal)
-	set_entvar(iClone, var_renderfx, kRenderFxNone)
-	set_entvar(iClone, var_renderamt, 255.0)
-	set_entvar(iClone, var_shadow_auratime, fGameTime)
+	set_entvar(iClone, var_shadow_auratime, fGameTime + random_float(0.03, 0.13))
 	set_entvar(iClone, var_shadow_endtime, fGameTime + SHADOW_CLONE_LIFE)
+	PlayerF[iOwner][ShadowLastExpiry] = fGameTime + SHADOW_CLONE_LIFE
 	set_entvar(iClone, var_nextthink, fGameTime + SHADOW_CLONE_THINK_INTERVAL)
 
 	new iCloneKnife = rg_create_entity(SZ_INFO_TARGET)
 	if (!is_nullent(iCloneKnife))
 	{
 		set_entvar(iCloneKnife, var_movetype, MOVETYPE_FOLLOW)
-		set_entvar(iCloneKnife, var_rendermode, kRenderNormal)
+		set_entvar(iClone, var_shadow_knife, iCloneKnife)
 		set_entvar(iCloneKnife, var_aiment, iClone)
 		set_entvar(iCloneKnife, var_classname, CLASSNAME_SHADOW_CLONE_KNIFE)
 		set_entvar(iCloneKnife, var_owner, iOwner)
 		set_entvar(iCloneKnife, var_modelindex, g_pShadowKnife)
 	}
 
+	shadow_set_opacity(iClone, 0.0)
 	SetThink(iClone, "shadow_clone_think")
 	shadow_update_spread_velocity(iClone, fGameTime)
 	return iClone
@@ -1618,6 +1651,21 @@ shadow_update_spread_velocity(iClone, Float:fGameTime)
 	return
 }
 
+shadow_set_opacity(iClone, Float:fProgress)
+{
+	new iMode = fProgress >= 1.0 ? kRenderNormal : kRenderTransAlpha
+	new Float:fAlpha = 255.0 * fProgress * fProgress * (3.0 - 2.0 * fProgress)
+	set_entvar(iClone, var_rendermode, iMode)
+	set_entvar(iClone, var_renderamt, fAlpha)
+
+	new iKnife = get_entvar(iClone, var_shadow_knife)
+	if (!is_nullent(iKnife) && get_entvar(iKnife, var_aiment) == iClone)
+	{
+		set_entvar(iKnife, var_rendermode, iMode)
+		set_entvar(iKnife, var_renderamt, fAlpha)
+	}
+}
+
 public shadow_clone_think(iClone)
 {
 	new Float:fGameTime = get_gametime()
@@ -1644,33 +1692,49 @@ public shadow_clone_think(iClone)
 	}
 
 	new Float:fSpreadEndTime = get_entvar(iClone, var_shadow_spread_endtime)
-	new Float:vEndOrigin[3]
-	get_entvar(iClone, var_shadow_endorigin, vEndOrigin)
-
 	if (fGameTime < fSpreadEndTime)
 	{
+		shadow_set_opacity(iClone, 1.0 - (fSpreadEndTime - fGameTime) / SHADOW_CLONE_SPREAD_TIME)
 		shadow_update_spread_velocity(iClone, fGameTime)
 		set_entvar(iClone, var_nextthink, floatmin(fGameTime + SHADOW_CLONE_THINK_INTERVAL, fSpreadEndTime))
 		return
 	}
 
-	set_entvar(iClone, var_velocity, NULL_VECTOR)
-	if (!shadow_is_world_hull_vacant(vEndOrigin, get_entvar(iClone, var_shadow_hull), iClone))
+	new Float:vEndOrigin[3]
+	get_entvar(iClone, var_shadow_endorigin, vEndOrigin)
+	if (!shadow_is_world_hull_vacant(vEndOrigin, HULL_HUMAN, iClone))
 	{
-		log_amx("[NinjaShadow] clone removed after spread: ent=%d reason=hull_blocked", iClone)
 		shadow_remove_clone(iClone)
 		return
 	}
 
-	engfunc(EngFunc_SetOrigin, iClone, vEndOrigin)
-	set_entvar(iClone, var_origin, vEndOrigin)
-	set_entvar(iClone, var_nextthink, floatmin(fGameTime + 0.1, fEndTime))
+	if (fSpreadEndTime > 0.0)
+	{
+		set_entvar(iClone, var_velocity, NULL_VECTOR)
+		set_entvar(iClone, var_movetype, MOVETYPE_NONE)
+		engfunc(EngFunc_SetOrigin, iClone, vEndOrigin)
+		set_entvar(iClone, var_shadow_spread_endtime, 0.0)
+		shadow_set_opacity(iClone, 1.0)
+	}
+
+	new Float:fRemaining = fEndTime - fGameTime
+	if (fRemaining <= SHADOW_FADE_TIME)
+	{
+		shadow_set_opacity(iClone, fRemaining / SHADOW_FADE_TIME)
+		set_entvar(iClone, var_nextthink, floatmin(fGameTime + 0.04, fEndTime))
+	}
+	else
+		set_entvar(iClone, var_nextthink, floatmin(fGameTime + 0.1, fEndTime - SHADOW_FADE_TIME))
 }
 
 shadow_remove_clone(iClone)
 {
 	if (is_nullent(iClone) || get_entvar(iClone, var_impulse) != IMPULSE_NINJA_SHADOW)
 		return
+
+	new iOwner = get_entvar(iClone, var_owner)
+	if (1 <= iOwner <= MaxClients && Player[iOwner][ShadowAimedClone] == iClone)
+		Player[iOwner][ShadowAimedClone] = 0
 
 	new iKnife = NULLENT
 	while ((iKnife = rg_find_ent_by_aiment(iKnife, CLASSNAME_SHADOW_CLONE_KNIFE, iClone)))
@@ -1681,6 +1745,9 @@ shadow_remove_clone(iClone)
 
 shadow_remove_owned(iOwner)
 {
+	Player[iOwner][ShadowAimedClone] = 0
+	PlayerF[iOwner][ShadowLastExpiry] = 0.0
+	PlayerF[iOwner][ShadowAimTime] = 0.0
 	new iClone = NULLENT
 	while ((iClone = rg_find_ent_by_class(iClone, CLASSNAME_SHADOW_CLONE)))
 		if (get_entvar(iClone, var_owner) == iOwner)
@@ -1807,6 +1874,8 @@ bool:shadow_damage_segment(iPlayer, const Float:vStart[3], const Float:vEnd[3])
 		if (bBlocked)
 			continue
 
+		get_entvar(iTarget, var_origin, vOrigin)
+		send_msg_TE_EXPLOSION(vOrigin, g_pShadowCut, 4, 40, SHADOW_BURST_FLAGS, MSG_PVS, vOrigin)
 		set_member(iTarget, m_LastHitGroup, HIT_GENERIC)
 		new iDamageAttacker = get_member(iTarget, m_iTeam) == get_member(iPlayer, m_iTeam) ? 0 : iPlayer
 		ExecuteHamB(Ham_TakeDamage, iTarget, iPlayer, iDamageAttacker, 5.0, DMG_GENERIC)
