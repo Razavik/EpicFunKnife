@@ -1607,14 +1607,14 @@ shadow_create_rift(iOwner, iTarget, const Float:vOrigin[3], iSlot)
 	vAngles[2] = 0.0
 
 	engfunc(EngFunc_SetModel, iRift, SPRITE_SHADOW_RIFT)
-	engfunc(EngFunc_SetOrigin, iRift, vStartOrigin)
+	engfunc(EngFunc_SetOrigin, iRift, vOrigin)
 	engfunc(EngFunc_SetSize, iRift, Float:{-16.0, -16.0, -36.0}, Float:{16.0, 16.0, 36.0})
 
 	set_entvar(iRift, var_classname, CLASSNAME_SHADOW_RIFT)
 	set_entvar(iRift, var_impulse, IMPULSE_NINJA_SHADOW)
 	set_entvar(iRift, var_owner, iOwner)
 	set_entvar(iRift, var_team, get_member(iOwner, m_iTeam))
-	set_entvar(iRift, var_origin, vStartOrigin)
+	set_entvar(iRift, var_origin, vOrigin)
 	set_entvar(iRift, var_angles, vAngles)
 	new iPhase = iSlot * SHADOW_RIFT_FRAMES / 3
 	set_entvar(iRift, var_shadow_phase, iPhase)
