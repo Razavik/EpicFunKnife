@@ -823,7 +823,6 @@ public efk_status_draw(iPlayer, iSubject, iKnifeId)
 			floatmax(0.0, PlayerF[iSubject][InvisibleTime] - get_gametime()))
 	}
 
-	set_hudmessage(255, 255, 255, 0.01, -0.73, 0, 0.0, 0.2, 0.2, 0.0, HUDCHANNEL_ALTABILITY)
 	static szAbilName[128]
 	szAbilName[0] = 0
 
@@ -852,7 +851,13 @@ public efk_status_draw(iPlayer, iSubject, iKnifeId)
 			add(szAbilName, charsmax(szAbilName), "^nTeleport to rift (E)")
 	}
 
-	show_hudmessage(iPlayer, szAbilName)
+	// The core owns HUDCHANNEL_ALTABILITY and redraws the ability list every frame.
+	// Keep Ninja's mode hint on the status channel so it cannot overwrite the skills.
+	if (szAbilName[0] && PlayerF[iSubject][InvisibleTime] <= 0.0)
+	{
+		set_hudmessage(180, 220, 255, 0.01, -0.73, 0, 0.0, 0.2, 0.0, 0.0, HUDCHANNEL_STATUS)
+		show_hudmessage(iPlayer, szAbilName)
+	}
 
 	return PLUGIN_CONTINUE
 }
