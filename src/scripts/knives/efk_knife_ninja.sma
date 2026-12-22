@@ -1306,7 +1306,10 @@ shadow_update_ability2_name(iPlayer)
 		return
 	}
 
-	kc_player_set_ability2_name(iPlayer, shadow_has_rifts(iPlayer) ? "Teleport to rift" : ABIL2_NAME)
+	if (shadow_has_rifts(iPlayer))
+		kc_player_set_ability2_name(iPlayer, "Teleport to rift")
+	else
+		kc_player_set_ability2_name(iPlayer, "")
 }
 
 bool:shadow_can_jump(iPlayer)
