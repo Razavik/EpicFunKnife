@@ -218,7 +218,7 @@ public plugin_init()
 		set_fail_state("[%s] error registration", PLUGIN)
 
 	kc_register_ability1(g_iKnifeId, ABIL1_NAME, ABIL1_CHARGE)
-	 kc_register_ability3(g_iKnifeId, ABIL3_NAME, ABIL3_CHARGE)
+	kc_register_ability3(g_iKnifeId, ABIL3_NAME, ABIL3_CHARGE)
 	kc_knife_set_flags(g_iKnifeId, KNFF_ABIL1_TOGGLEABLE)
 	kc_knife_set_charge_boost_coeff(g_iKnifeId, 0.25)
 
