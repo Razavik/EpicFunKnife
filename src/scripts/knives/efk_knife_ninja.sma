@@ -773,6 +773,7 @@ public efk_ability_toggle(iPlayer)
 ninja_cycle_mode(iPlayer)
 {
 	shadow_reset_fov(iPlayer)
+	shadow_remove_orbs(iPlayer)
 	PlayerF[iPlayer][ShadowComboEndTime] = 0.0
 	if (PlayerF[iPlayer][InvisibleTime] > 0.0)
 		kc_player_uninvision(iPlayer)
@@ -1075,6 +1076,10 @@ public efk_ability(iPlayer)
 
 shadow_launch_orb(iPlayer)
 {
+	if (Player[iPlayer][Mode] != NINJA_MODE_SHADOW)
+		return PLUGIN_HANDLED
+
+	shadow_remove_orbs(iPlayer)
 	new iOrb = rg_create_entity(SZ_INFO_TARGET)
 	if (is_nullent(iOrb))
 		return PLUGIN_HANDLED
@@ -1168,15 +1173,17 @@ public shadow_orb_think(iOrb)
 
 	if (bHit)
 	{
-		if (iTarget)
-			shadow_spawn_rifts(iOwner, iTarget)
-		else if (!bStartSolid)
+		if (!iTarget && !bStartSolid)
 		{
 			// Keep the billboard on the visible side of the impact plane.
 			xs_vec_mul_scalar(vNormal, 3.0, vNormal)
 			xs_vec_add(vHit, vNormal, vHit)
 		}
 		engfunc(EngFunc_SetOrigin, iOrb, vHit)
+		if (iTarget && kc_player_blocks_projectile(iTarget, iOrb))
+			iTarget = 0
+		if (iTarget)
+			shadow_spawn_rifts(iOwner, iTarget)
 		shadow_orb_burst(iOrb, iTarget != 0)
 		return
 	}
@@ -1645,33 +1652,10 @@ shadow_create_rift(iOwner, iTarget, const Float:vOrigin[3], iSlot)
 
 	shadow_set_rift_scale(iRift, 1.0)
 	SetThink(iRift, "shadow_rift_think")
-	shadow_update_spread_velocity(iRift, fGameTime)
 	return iRift
 }
 
-shadow_update_spread_velocity(iRift, Float:fGameTime)
-{
-	new Float:fEndTime = get_entvar(iRift, var_shadow_spread_endtime)
-	new Float:fStep = floatmin(SHADOW_RIFT_THINK_INTERVAL, fEndTime - fGameTime)
-	if (fStep <= 0.0)
-		return
 
-	new Float:fStartTime = get_entvar(iRift, var_shadow_spread_starttime)
-	new Float:fProgress = floatclamp((fGameTime + fStep - fStartTime) / SHADOW_RIFT_SPREAD_TIME, 0.0, 1.0)
-	new Float:fEase = fProgress * fProgress * (3.0 - 2.0 * fProgress)
-	new Float:vStart[3], Float:vEnd[3], Float:vCurrent[3], Float:vNext[3], Float:vVelocity[3]
-	get_entvar(iRift, var_shadow_startorigin, vStart)
-	get_entvar(iRift, var_shadow_endorigin, vEnd)
-	get_entvar(iRift, var_origin, vCurrent)
-	xs_vec_sub(vEnd, vStart, vNext)
-	xs_vec_mul_scalar(vNext, fEase, vNext)
-	xs_vec_add(vStart, vNext, vNext)
-
-	xs_vec_sub(vNext, vCurrent, vVelocity)
-	xs_vec_mul_scalar(vVelocity, 1.0 / fStep, vVelocity)
-	set_entvar(iRift, var_velocity, vVelocity)
-	return
-}
 
 shadow_set_rift_scale(iRift, Float:fProgress)
 {
@@ -1699,8 +1683,7 @@ public shadow_rift_think(iRift)
 	if (fGameTime < fSpreadEndTime)
 	{
 		shadow_set_rift_scale(iRift, 1.0 - (fSpreadEndTime - fGameTime) / SHADOW_RIFT_SPREAD_TIME)
-		shadow_update_spread_velocity(iRift, fGameTime)
-		set_entvar(iRift, var_nextthink, floatmin(fGameTime + SHADOW_RIFT_THINK_INTERVAL, fSpreadEndTime))
+		set_entvar(iRift, var_nextthink, fGameTime + SHADOW_RIFT_THINK_INTERVAL)
 		return
 	}
 
@@ -1729,7 +1712,7 @@ public shadow_rift_think(iRift)
 	if (fRemaining <= SHADOW_FADE_TIME)
 		shadow_set_rift_scale(iRift, fRemaining / SHADOW_FADE_TIME)
 
-	set_entvar(iRift, var_nextthink, floatmin(fGameTime + 1.0 / SHADOW_RIFT_FPS, fEndTime))
+	set_entvar(iRift, var_nextthink, fGameTime + SHADOW_RIFT_THINK_INTERVAL)
 }
 
 shadow_remove_rift(iRift)
@@ -1746,6 +1729,7 @@ shadow_remove_rift(iRift)
 
 shadow_remove_owned(iOwner)
 {
+	shadow_remove_orbs(iOwner)
 	Player[iOwner][ShadowAimedRift] = 0
 	PlayerF[iOwner][ShadowComboEndTime] = 0.0
 	PlayerF[iOwner][ShadowLastExpiry] = 0.0
@@ -1754,6 +1738,16 @@ shadow_remove_owned(iOwner)
 	while ((iRift = rg_find_ent_by_class(iRift, CLASSNAME_SHADOW_RIFT)))
 		if (get_entvar(iRift, var_owner) == iOwner)
 			shadow_remove_rift(iRift)
+}
+
+shadow_remove_orbs(iOwner)
+{
+	new iOrb = NULLENT
+	while ((iOrb = rg_find_ent_by_class(iOrb, CLASSNAME_SHADOW_ORB)))
+	{
+		if (get_entvar(iOrb, var_owner) == iOwner)
+			rg_remove_entity(iOrb)
+	}
 }
 
 public RG_CSGameRules_CleanUpMap_Post()
