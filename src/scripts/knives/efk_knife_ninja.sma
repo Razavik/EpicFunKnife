@@ -22,6 +22,8 @@ new const PLUGIN[] = "EFK: Ninja Knife"
 
 #define ABIL1_NAME		"Ninja"
 #define ABIL1_CHARGE	7.143
+#define ABIL3_NAME		"Shadow Orb"
+#define ABIL3_CHARGE	7.143
 
 #define Player[%1][%2]		g_player_data[%1 - 1][%2]
 #define PlayerF[%1][%2]		g_player_data_f[%1 - 1][%2]
@@ -216,6 +218,7 @@ public plugin_init()
 		set_fail_state("[%s] error registration", PLUGIN)
 
 	kc_register_ability1(g_iKnifeId, ABIL1_NAME, ABIL1_CHARGE)
+	 kc_register_ability3(g_iKnifeId, ABIL3_NAME, ABIL3_CHARGE)
 	kc_knife_set_flags(g_iKnifeId, KNFF_ABIL1_TOGGLEABLE)
 	kc_knife_set_charge_boost_coeff(g_iKnifeId, 0.25)
 
@@ -941,10 +944,18 @@ public efk_ability_pre(iPlayer, iTarget)
 	return PLUGIN_CONTINUE
 }
 
-public efk_ability(iPlayer)
+public efk_ability3(iPlayer)
 {
 	if (Player[iPlayer][Mode] == NINJA_MODE_SHADOW)
 		return shadow_launch_orb(iPlayer)
+
+	return PLUGIN_CONTINUE
+}
+
+public efk_ability(iPlayer)
+{
+	if (Player[iPlayer][Mode] == NINJA_MODE_SHADOW)
+		return PLUGIN_HANDLED
 
 	if (Player[iPlayer][Mode] != NINJA_MODE_KAMUI && !pev(iPlayer, pev_maxspeed))
 		return PLUGIN_HANDLED
