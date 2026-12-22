@@ -26,7 +26,7 @@ new const PLUGIN[] = "EFK: Ninja Knife"
 #define Player[%1][%2]		g_player_data[%1 - 1][%2]
 #define PlayerF[%1][%2]		g_player_data_f[%1 - 1][%2]
 
-new const MODEL_V_KNIFE[] = "models/next21_efk/v_ninja_rift_v4.mdl"
+new const MODEL_V_KNIFE[] = "models/next21_efk/v_ninja_rift_v5.mdl"
 new const MODEL_V_KNIFE_I[] = "models/next21_efk/v_ninja_knife_i_b02.mdl"
 new const MODEL_P_KNIFE[] = "models/next21_efk/p_ninja_knife.mdl"
 
@@ -81,6 +81,7 @@ new const SOUND_SHADOW_IMPACT[] = "next21_efk/ninja_shadow_impact_v2.wav"
 #define SHADOW_FOV_INTERVAL	0.01
 #define SHADOW_ATTACK_LEAD_TIME	0.10
 #define SHADOW_VIEW_ANIM_TIME	0.60
+#define SHADOW_COMBO_WINDOW		1.30
 
 #define MODE_LASTMOVE		0
 #define MODE_FOLLOW		1
@@ -91,8 +92,12 @@ enum _:ViewSeq
 {
 	VIEW_SEQ_IDLE,
 	VIEW_SEQ_RIFT_RELEASE = 8,
-	VIEW_SEQ_RIFT_CUT
+	VIEW_SEQ_RIFT_THRUST,
+	VIEW_SEQ_RIFT_HIGH,
+	VIEW_SEQ_RIFT_LOW
 }
+
+new const SHADOW_COMBO[] = { VIEW_SEQ_RIFT_THRUST, VIEW_SEQ_RIFT_HIGH, VIEW_SEQ_RIFT_LOW }
 
 enum _:NinjaModeType
 {
@@ -133,6 +138,7 @@ enum _:Player_Properties
 	CanSwap,
 	ShadowAimedRift,
 	ShadowPendingRift,
+	ShadowComboStep,
 	bool:ShadowUsePressed,
 	bool:ShadowFovClient,
 	bool:ShadowFovReturning,
@@ -152,6 +158,7 @@ enum _:Player_Properties_F
 	Float:ShadowAimTime,
 	Float:ShadowLastExpiry,
 	Float:ShadowJumpTime,
+	Float:ShadowComboEndTime,
 	Float:ShadowFovEndTime,
 	Float:ShadowFovUpdateTime,
 	Float:ShadowFovBase,
@@ -763,6 +770,7 @@ public efk_ability_toggle(iPlayer)
 ninja_cycle_mode(iPlayer)
 {
 	shadow_reset_fov(iPlayer)
+	PlayerF[iPlayer][ShadowComboEndTime] = 0.0
 	if (PlayerF[iPlayer][InvisibleTime] > 0.0)
 		kc_player_uninvision(iPlayer)
 
@@ -1291,6 +1299,9 @@ shadow_jump(iPlayer)
 	if (!iRift)
 		return PLUGIN_HANDLED
 
+	if (fGameTime >= PlayerF[iPlayer][ShadowComboEndTime])
+		Player[iPlayer][ShadowComboStep] = 0
+
 	Player[iPlayer][ShadowPendingRift] = iRift
 	Player[iPlayer][ShadowAttackStarted] = false
 	PlayerF[iPlayer][ShadowPendingEndTime] = get_entvar(iRift, var_shadow_endtime)
@@ -1345,6 +1356,8 @@ shadow_finish_jump(iPlayer)
 		1.0, ATTN_NORM, 0, PITCH_NORM)
 
 	shadow_remove_rift(iRift)
+	Player[iPlayer][ShadowComboStep] = (Player[iPlayer][ShadowComboStep] + 1) % sizeof SHADOW_COMBO
+	PlayerF[iPlayer][ShadowComboEndTime] = get_gametime() + SHADOW_COMBO_WINDOW
 
 	return PLUGIN_CONTINUE
 }
@@ -1362,7 +1375,7 @@ shadow_play_jump_attack(iPlayer)
 		return
 
 	rg_set_animation(iPlayer, PLAYER_ATTACK1)
-	shadow_play_view_anim(iPlayer, VIEW_SEQ_RIFT_CUT)
+	shadow_play_view_anim(iPlayer, SHADOW_COMBO[Player[iPlayer][ShadowComboStep]])
 }
 
 shadow_play_view_anim(iPlayer, iSeq)
@@ -1375,7 +1388,7 @@ shadow_play_view_anim(iPlayer, iSeq)
 	set_member(iWeapon, m_Weapon_flTimeWeaponIdle,
 		floatmax(Float:get_member(iWeapon, m_Weapon_flTimeWeaponIdle), SHADOW_VIEW_ANIM_TIME))
 
-	if (iSeq != VIEW_SEQ_RIFT_CUT)
+	if (iSeq == VIEW_SEQ_RIFT_RELEASE)
 		return
 
 	set_member(iWeapon, m_Weapon_flNextPrimaryAttack,
@@ -1723,6 +1736,7 @@ shadow_remove_rift(iRift)
 shadow_remove_owned(iOwner)
 {
 	Player[iOwner][ShadowAimedRift] = 0
+	PlayerF[iOwner][ShadowComboEndTime] = 0.0
 	PlayerF[iOwner][ShadowLastExpiry] = 0.0
 	PlayerF[iOwner][ShadowAimTime] = 0.0
 	new iRift = NULLENT
