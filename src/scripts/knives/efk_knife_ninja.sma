@@ -304,6 +304,10 @@ public fw_PostThink(iPlayer)
 	shadow_update_fov(iPlayer, fGameTime)
 	if (Player[iPlayer][Mode] == NINJA_MODE_SHADOW)
 	{
+		new iUseButton = fGameTime < kc_player_get_swap(iPlayer) ? IN_RELOAD : IN_USE
+		if (!(get_entvar(iPlayer, var_button) & iUseButton))
+			Player[iPlayer][ShadowUsePressed] = false
+
 		if (!Player[iPlayer][ShadowPendingRift] && fGameTime >= PlayerF[iPlayer][ShadowAimTime]
 			&& fGameTime < PlayerF[iPlayer][ShadowLastExpiry])
 		{
@@ -805,21 +809,40 @@ public efk_charge_draw_pre(iPlayer, iSubject, iKnifeId)
 	if (iKnifeId != g_iKnifeId)
 		return PLUGIN_CONTINUE
 
-	if (Player[iSubject][Mode] != NINJA_MODE_SHADOW)
-		return PLUGIN_HANDLED
-
-	if (kc_player_in_silence(iSubject))
+	new iMode = Player[iSubject][Mode]
+	new bool:bSilenced = kc_player_in_silence(iSubject)
+	if (bSilenced && iMode == NINJA_MODE_SHADOW)
 		return PLUGIN_CONTINUE
 
-	new szAbility[64]
-	if (shadow_has_rifts(iSubject))
-		copy(szAbility, charsmax(szAbility), "Teleport to rift (E)")
-	else
-		formatex(szAbility, charsmax(szAbility), "%s (E) (%dpt)", ABIL2_NAME,
-			floatround(kc_player_get_abil2_charge(iSubject), floatround_floor))
+	new szHints[128], szAbility[64] = " "
+	if (iMode == NINJA_MODE_SHADOW)
+	{
+		if (shadow_has_rifts(iSubject))
+			copy(szAbility, charsmax(szAbility), "Teleport to rift (E)")
+		else
+			formatex(szAbility, charsmax(szAbility), "%s (E) (%dpt)", ABIL2_NAME,
+				floatround(kc_player_get_abil2_charge(iSubject), floatround_floor))
+	}
+	else if (Player[iSubject][FakeSkeleton] && PlayerF[iSubject][InvisibleTime] <= 0.0)
+	{
+		new iLen = formatex(szHints, charsmax(szHints), "%L^n", iPlayer,
+			Player[iSubject][FakeMode] == MODE_FOLLOW ? "FAKE_MODE_FOLLOW" : "FAKE_MODE_LASTMOVE")
+		if (Player[iSubject][CanSwap])
+		{
+			if (bSilenced)
+				add(szHints, charsmax(szHints), "...NO SIGNAL...^n")
+			else
+				formatex(szHints[iLen], charsmax(szHints) - iLen, "%L^n", iPlayer, "FAKE_SWAP")
+		}
+	}
 
+	// Negative Y anchors the bottom. Reserve the row below Mode even without an orb.
 	set_hudmessage(255, 255, 255, 0.01, -0.75, 0, 0.0, 1.2, 0.0, 0.0, HUDCHANNEL_ALTABILITY)
-	show_hudmessage(iPlayer, "Mode: %s (F)^n%s", NINJA_MODE_NAMES[NINJA_MODE_SHADOW], szAbility)
+	if (!bSilenced)
+		show_hudmessage(iPlayer, "%sMode: %s (F)^n%s", szHints, NINJA_MODE_NAMES[iMode], szAbility)
+	else if (szHints[0])
+		show_hudmessage(iPlayer, "%s", szHints)
+
 	return PLUGIN_HANDLED
 }
 
@@ -833,38 +856,6 @@ public efk_status_draw(iPlayer, iSubject, iKnifeId)
 		set_hudmessage(255, 255, 255, -1.0, -0.30, 0, 0.0, 0.1, 0.1, 0.0, HUDCHANNEL_STATUS)
 		show_hudmessage(iPlayer, "%L", iPlayer, Player[iSubject][Mode] == NINJA_MODE_KAMUI ? "KAMUI_TIMER" : "INVISION_TIMER",
 			floatmax(0.0, PlayerF[iSubject][InvisibleTime] - get_gametime()))
-	}
-
-	static szAbilName[128]
-	szAbilName[0] = 0
-
-	if (Player[iSubject][FakeSkeleton])
-	{
-		switch(Player[iSubject][FakeMode])
-		{
-			case MODE_LASTMOVE: formatex(szAbilName, charsmax(szAbilName), "%L", iPlayer, "FAKE_MODE_LASTMOVE")
-			case MODE_FOLLOW: formatex(szAbilName, charsmax(szAbilName), "%L", iPlayer, "FAKE_MODE_FOLLOW")
-		}
-
-		if (Player[iSubject][CanSwap] && PlayerF[iSubject][InvisibleTime] == 0.0)
-		{
-			if (kc_player_in_silence(iSubject))
-				add(szAbilName, charsmax(szAbilName), "^n...NO SIGNAL...")
-			else
-				format(szAbilName, charsmax(szAbilName), "%s^n%L", szAbilName, iPlayer, "FAKE_SWAP")
-		}
-	}
-
-	if (Player[iSubject][Mode] != NINJA_MODE_SHADOW && !kc_player_in_silence(iSubject))
-	{
-		format(szAbilName, charsmax(szAbilName), "%s^nMode: %s (F)", szAbilName,
-			NINJA_MODE_NAMES[Player[iSubject][Mode]])
-	}
-
-	if (szAbilName[0] && PlayerF[iSubject][InvisibleTime] <= 0.0)
-	{
-		set_hudmessage(180, 220, 255, 0.01, -0.76, 0, 0.0, 0.2, 0.0, 0.0, HUDCHANNEL_STATUS)
-		show_hudmessage(iPlayer, szAbilName)
 	}
 
 	return PLUGIN_CONTINUE
@@ -958,13 +949,38 @@ public efk_ability_pre(iPlayer, iTarget)
 	return PLUGIN_CONTINUE
 }
 
+public efk_ability2_pre(iPlayer)
+{
+	if (Player[iPlayer][Knife] != g_iKnifeId || Player[iPlayer][Mode] != NINJA_MODE_SHADOW)
+		return PLUGIN_CONTINUE
+
+	if (Player[iPlayer][ShadowUsePressed] || Player[iPlayer][ShadowPendingRift])
+		return PLUGIN_HANDLED
+
+	// Reject a missed jump before the core changes the charge.
+	if (shadow_has_rifts(iPlayer))
+	{
+		if (!shadow_can_jump(iPlayer) || get_gametime() < PlayerF[iPlayer][ShadowJumpTime])
+			return PLUGIN_HANDLED
+
+		Player[iPlayer][ShadowAimedRift] = shadow_get_jump_target(iPlayer)
+		if (!Player[iPlayer][ShadowAimedRift])
+			return PLUGIN_HANDLED
+	}
+	else
+		Player[iPlayer][ShadowAimedRift] = 0
+
+	return PLUGIN_CONTINUE
+}
+
 public efk_ability2(iPlayer)
 {
 	if (Player[iPlayer][Mode] != NINJA_MODE_SHADOW)
 		return PLUGIN_HANDLED
 
-	if (shadow_has_rifts(iPlayer))
-		return shadow_jump(iPlayer)
+	Player[iPlayer][ShadowUsePressed] = true
+	if (Player[iPlayer][ShadowAimedRift])
+		return shadow_jump(iPlayer, Player[iPlayer][ShadowAimedRift])
 
 	return shadow_launch_orb(iPlayer)
 }
@@ -1339,20 +1355,9 @@ shadow_get_jump_target(iPlayer)
 	return shadow_is_hull_vacant(vNewOrigin, iHull, iPlayer) ? iRift : 0
 }
 
-shadow_jump(iPlayer)
+shadow_jump(iPlayer, iRift)
 {
-	if (!shadow_can_jump(iPlayer) || Player[iPlayer][ShadowPendingRift])
-		return PLUGIN_HANDLED
-
 	new Float:fGameTime = get_gametime()
-	if (fGameTime < PlayerF[iPlayer][ShadowJumpTime])
-		return PLUGIN_HANDLED
-
-	new iRift = shadow_get_jump_target(iPlayer)
-	Player[iPlayer][ShadowAimedRift] = iRift
-	if (!iRift)
-		return PLUGIN_HANDLED
-
 	if (fGameTime >= PlayerF[iPlayer][ShadowComboEndTime])
 		Player[iPlayer][ShadowComboStep] = 0
 
@@ -1516,6 +1521,9 @@ shadow_update_fov(iPlayer, Float:fGameTime)
 			if (!Player[iPlayer][ShadowFovClient])
 				send_msg_SetFOV(floatround(fPeak), MSG_ONE, _, iPlayer)
 			shadow_finish_jump(iPlayer)
+			// The core spent the charge at jump start. Keep E ready until the last rift.
+			if (shadow_has_rifts(iPlayer))
+				kc_player_set_abil2_charge(iPlayer, 100.0)
 			return
 		}
 		if (Player[iPlayer][ShadowFovClient] && !Player[iPlayer][ShadowFovReturning])
@@ -1760,6 +1768,8 @@ shadow_remove_rift(iRift)
 	if (1 <= iOwner <= MaxClients && Player[iOwner][ShadowAimedRift] == iRift)
 		Player[iOwner][ShadowAimedRift] = 0
 
+	// The engine can still find the removed entity until the end of this frame.
+	set_entvar(iRift, var_shadow_endtime, 0.0)
 	rg_remove_entity(iRift)
 }
 
