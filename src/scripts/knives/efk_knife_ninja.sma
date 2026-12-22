@@ -1115,7 +1115,7 @@ public shadow_orb_think(iOrb)
 {
 	new iOwner = get_entvar(iOrb, var_owner)
 	if (!is_user_alive(iOwner) || get_user_userid(iOwner) != get_entvar(iOrb, var_iuser1)
-		|| Player[iOwner][Knife] != g_iKnifeId || get_member_game(m_bRoundTerminating))
+		|| Player[iOwner][Knife] != g_iKnifeId || Player[iOwner][Mode] != NINJA_MODE_SHADOW || get_member_game(m_bRoundTerminating))
 	{
 		shadow_orb_burst(iOrb, false)
 		return
