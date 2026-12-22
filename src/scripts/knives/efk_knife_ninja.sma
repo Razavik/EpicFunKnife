@@ -26,7 +26,7 @@ new const PLUGIN[] = "EFK: Ninja Knife"
 #define Player[%1][%2]		g_player_data[%1 - 1][%2]
 #define PlayerF[%1][%2]		g_player_data_f[%1 - 1][%2]
 
-new const MODEL_V_KNIFE[] = "models/next21_efk/v_ninja_rift_v9.mdl"
+new const MODEL_V_KNIFE[] = "models/next21_efk/v_ninja_rift_v10.mdl"
 new const MODEL_V_KNIFE_I[] = "models/next21_efk/v_ninja_knife_i_b02.mdl"
 new const MODEL_P_KNIFE[] = "models/next21_efk/p_ninja_knife.mdl"
 
@@ -1307,6 +1307,7 @@ shadow_jump(iPlayer)
 	PlayerF[iPlayer][ShadowPendingEndTime] = get_entvar(iRift, var_shadow_endtime)
 	PlayerF[iPlayer][ShadowJumpTime] = fGameTime + SHADOW_JUMP_COOLDOWN
 	shadow_start_fov(iPlayer, fGameTime)
+	shadow_play_view_anim(iPlayer, SHADOW_COMBO[Player[iPlayer][ShadowComboStep]])
 	return PLUGIN_CONTINUE
 }
 
@@ -1375,7 +1376,14 @@ shadow_play_jump_attack(iPlayer)
 		return
 
 	rg_set_animation(iPlayer, PLAYER_ATTACK1)
-	shadow_play_view_anim(iPlayer, SHADOW_COMBO[Player[iPlayer][ShadowComboStep]])
+	new iWeapon = get_member(iPlayer, m_pActiveItem)
+	if (is_nullent(iWeapon) || get_member(iWeapon, m_iId) != CSW_KNIFE || pev(iPlayer, pev_viewmodel) != g_pKnifeVStr)
+		return
+
+	set_member(iWeapon, m_Weapon_flNextPrimaryAttack,
+		floatmax(Float:get_member(iWeapon, m_Weapon_flNextPrimaryAttack), SHADOW_ATTACK_LEAD_TIME))
+	set_member(iWeapon, m_Weapon_flNextSecondaryAttack,
+		floatmax(Float:get_member(iWeapon, m_Weapon_flNextSecondaryAttack), SHADOW_ATTACK_LEAD_TIME))
 }
 
 shadow_play_view_anim(iPlayer, iSeq)
@@ -1387,14 +1395,6 @@ shadow_play_view_anim(iPlayer, iSeq)
 	kc_player_set_view_anim(iPlayer, iSeq)
 	set_member(iWeapon, m_Weapon_flTimeWeaponIdle,
 		floatmax(Float:get_member(iWeapon, m_Weapon_flTimeWeaponIdle), SHADOW_VIEW_ANIM_TIME))
-
-	if (iSeq == VIEW_SEQ_RIFT_RELEASE)
-		return
-
-	set_member(iWeapon, m_Weapon_flNextPrimaryAttack,
-		floatmax(Float:get_member(iWeapon, m_Weapon_flNextPrimaryAttack), SHADOW_ATTACK_LEAD_TIME))
-	set_member(iWeapon, m_Weapon_flNextSecondaryAttack,
-		floatmax(Float:get_member(iWeapon, m_Weapon_flNextSecondaryAttack), SHADOW_ATTACK_LEAD_TIME))
 }
 
 shadow_start_fov(iPlayer, Float:fGameTime)
