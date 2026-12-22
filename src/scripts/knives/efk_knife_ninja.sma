@@ -811,6 +811,14 @@ public fw_ShadowFullPack_Post(es, e, ent, host, hostflags, player)
 	return FMRES_IGNORED
 }
 
+public efk_charge_draw_pre(iPlayer, iSubject, iKnifeId)
+{
+	if (iKnifeId == g_iKnifeId && Player[iSubject][Mode] != NINJA_MODE_SHADOW)
+		return PLUGIN_HANDLED
+
+	return PLUGIN_CONTINUE
+}
+
 public efk_status_draw(iPlayer, iSubject, iKnifeId)
 {
 	if (iKnifeId != g_iKnifeId)
@@ -855,7 +863,7 @@ public efk_status_draw(iPlayer, iSubject, iKnifeId)
 	// Keep Ninja's mode hint on the status channel so it cannot overwrite the skills.
 	if (szAbilName[0] && PlayerF[iSubject][InvisibleTime] <= 0.0)
 	{
-		set_hudmessage(180, 220, 255, 0.01, -0.73, 0, 0.0, 0.2, 0.0, 0.0, HUDCHANNEL_STATUS)
+		set_hudmessage(180, 220, 255, 0.01, -0.65, 0, 0.0, 0.2, 0.0, 0.0, HUDCHANNEL_STATUS)
 		show_hudmessage(iPlayer, szAbilName)
 	}
 
