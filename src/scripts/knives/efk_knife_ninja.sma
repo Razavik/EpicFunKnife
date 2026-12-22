@@ -774,7 +774,6 @@ ninja_cycle_mode(iPlayer)
 	Player[iPlayer][ShadowPendingRift] = 0
 	Player[iPlayer][Mode] = (Player[iPlayer][Mode] + 1) % 3
 	Player[iPlayer][ShadowAimedRift] = 0
-	shadow_update_ability2_name(iPlayer)
 	ninja_update_ability_target(iPlayer)
 }
 
@@ -803,10 +802,25 @@ public fw_ShadowFullPack_Post(es, e, ent, host, hostflags, player)
 
 public efk_charge_draw_pre(iPlayer, iSubject, iKnifeId)
 {
-	if (iKnifeId == g_iKnifeId && Player[iSubject][Mode] != NINJA_MODE_SHADOW)
+	if (iKnifeId != g_iKnifeId)
+		return PLUGIN_CONTINUE
+
+	if (Player[iSubject][Mode] != NINJA_MODE_SHADOW)
 		return PLUGIN_HANDLED
 
-	return PLUGIN_CONTINUE
+	if (kc_player_in_silence(iSubject))
+		return PLUGIN_CONTINUE
+
+	new szAbility[64]
+	if (shadow_has_rifts(iSubject))
+		copy(szAbility, charsmax(szAbility), "Teleport to rift (E)")
+	else
+		formatex(szAbility, charsmax(szAbility), "%s (E) (%dpt)", ABIL2_NAME,
+			floatround(kc_player_get_abil2_charge(iSubject), floatround_floor))
+
+	set_hudmessage(255, 255, 255, 0.01, -0.75, 0, 0.0, 1.2, 0.0, 0.0, HUDCHANNEL_ALTABILITY)
+	show_hudmessage(iPlayer, "Mode: %s (F)^n%s", NINJA_MODE_NAMES[NINJA_MODE_SHADOW], szAbility)
+	return PLUGIN_HANDLED
 }
 
 public efk_status_draw(iPlayer, iSubject, iKnifeId)
@@ -841,14 +855,12 @@ public efk_status_draw(iPlayer, iSubject, iKnifeId)
 		}
 	}
 
-	if (!kc_player_in_silence(iSubject))
+	if (Player[iSubject][Mode] != NINJA_MODE_SHADOW && !kc_player_in_silence(iSubject))
 	{
 		format(szAbilName, charsmax(szAbilName), "%s^nMode: %s (F)", szAbilName,
 			NINJA_MODE_NAMES[Player[iSubject][Mode]])
 	}
 
-	// The core owns HUDCHANNEL_ALTABILITY and redraws the ability list every frame.
-	// Keep Ninja's mode hint on the status channel so it cannot overwrite the skills.
 	if (szAbilName[0] && PlayerF[iSubject][InvisibleTime] <= 0.0)
 	{
 		set_hudmessage(180, 220, 255, 0.01, -0.76, 0, 0.0, 0.2, 0.0, 0.0, HUDCHANNEL_STATUS)
@@ -1184,8 +1196,10 @@ public shadow_orb_think(iOrb)
 			xs_vec_add(vHit, vNormal, vHit)
 		}
 		engfunc(EngFunc_SetOrigin, iOrb, vHit)
+#if defined kc_player_blocks_projectile
 		if (iTarget && kc_player_blocks_projectile(iTarget, iOrb))
 			iTarget = 0
+#endif
 		if (iTarget)
 			shadow_spawn_rifts(iOwner, iTarget)
 		shadow_orb_burst(iOrb, iTarget != 0)
@@ -1281,10 +1295,7 @@ shadow_spawn_rifts(iPlayer, iTarget)
 	}
 
 	if (bCreated)
-	{
 		kc_player_set_abil2_charge(iPlayer, 100.0)
-		shadow_update_ability2_name(iPlayer)
-	}
 }
 
 bool:shadow_has_rifts(iPlayer)
@@ -1296,20 +1307,6 @@ bool:shadow_has_rifts(iPlayer)
 			return true
 	}
 	return false
-}
-
-shadow_update_ability2_name(iPlayer)
-{
-	if (Player[iPlayer][Mode] != NINJA_MODE_SHADOW)
-	{
-		kc_player_set_ability2_name(iPlayer, "")
-		return
-	}
-
-	if (shadow_has_rifts(iPlayer))
-		kc_player_set_ability2_name(iPlayer, "Teleport to rift")
-	else
-		kc_player_set_ability2_name(iPlayer, "")
 }
 
 bool:shadow_can_jump(iPlayer)
@@ -1764,8 +1761,6 @@ shadow_remove_rift(iRift)
 		Player[iOwner][ShadowAimedRift] = 0
 
 	rg_remove_entity(iRift)
-	if (1 <= iOwner <= MaxClients && Player[iOwner][Knife] == g_iKnifeId)
-		shadow_update_ability2_name(iOwner)
 }
 
 shadow_remove_owned(iOwner)
