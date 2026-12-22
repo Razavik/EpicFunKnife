@@ -26,7 +26,7 @@ new const PLUGIN[] = "EFK: Ninja Knife"
 #define Player[%1][%2]		g_player_data[%1 - 1][%2]
 #define PlayerF[%1][%2]		g_player_data_f[%1 - 1][%2]
 
-new const MODEL_V_KNIFE[] = "models/next21_efk/v_ninja_rift_v8.mdl"
+new const MODEL_V_KNIFE[] = "models/next21_efk/v_ninja_rift_v9.mdl"
 new const MODEL_V_KNIFE_I[] = "models/next21_efk/v_ninja_knife_i_b02.mdl"
 new const MODEL_P_KNIFE[] = "models/next21_efk/p_ninja_knife.mdl"
 
@@ -93,11 +93,11 @@ enum _:ViewSeq
 	VIEW_SEQ_IDLE,
 	VIEW_SEQ_RIFT_RELEASE = 8,
 	VIEW_SEQ_RIFT_CLEAVE,
-	VIEW_SEQ_RIFT_RISE,
+	VIEW_SEQ_RIFT_SLICE,
 	VIEW_SEQ_RIFT_DROP
 }
 
-new const SHADOW_COMBO[] = { VIEW_SEQ_RIFT_CLEAVE, VIEW_SEQ_RIFT_RISE, VIEW_SEQ_RIFT_DROP }
+new const SHADOW_COMBO[] = { VIEW_SEQ_RIFT_CLEAVE, VIEW_SEQ_RIFT_SLICE, VIEW_SEQ_RIFT_DROP }
 
 enum _:NinjaModeType
 {
