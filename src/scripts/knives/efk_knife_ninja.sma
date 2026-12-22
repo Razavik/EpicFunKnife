@@ -22,8 +22,8 @@ new const PLUGIN[] = "EFK: Ninja Knife"
 
 #define ABIL1_NAME		"Ninja"
 #define ABIL1_CHARGE	7.143
-#define ABIL3_NAME		"Shadow Orb"
-#define ABIL3_CHARGE	7.143
+#define ABIL2_NAME		"Shadow Orb"
+#define ABIL2_CHARGE	7.143
 
 #define Player[%1][%2]		g_player_data[%1 - 1][%2]
 #define PlayerF[%1][%2]		g_player_data_f[%1 - 1][%2]
@@ -218,7 +218,7 @@ public plugin_init()
 		set_fail_state("[%s] error registration", PLUGIN)
 
 	kc_register_ability1(g_iKnifeId, ABIL1_NAME, ABIL1_CHARGE)
-	kc_register_ability3(g_iKnifeId, ABIL3_NAME, ABIL3_CHARGE)
+	kc_register_ability2(g_iKnifeId, ABIL2_NAME, ABIL2_CHARGE)
 	kc_knife_set_flags(g_iKnifeId, KNFF_ABIL1_TOGGLEABLE)
 	kc_knife_set_charge_boost_coeff(g_iKnifeId, 0.25)
 
@@ -309,17 +309,6 @@ public fw_PostThink(iPlayer)
 		{
 			PlayerF[iPlayer][ShadowAimTime] = fGameTime + SHADOW_AIM_INTERVAL
 			Player[iPlayer][ShadowAimedRift] = shadow_can_jump(iPlayer) ? shadow_get_jump_target(iPlayer) : 0
-		}
-
-		new iButtons = get_entvar(iPlayer, var_button)
-		if (!(iButtons & IN_USE))
-			Player[iPlayer][ShadowUsePressed] = false
-		else if (!Player[iPlayer][ShadowUsePressed])
-		{
-			Player[iPlayer][ShadowUsePressed] = true
-			if (fGameTime >= PlayerF[iPlayer][ShadowJumpTime]
-				&& !kc_player_in_silence(iPlayer) && kc_player_get_capture(iPlayer) == CAPTURE_NONE)
-				shadow_jump(iPlayer)
 		}
 
 		return HAM_IGNORED
@@ -785,6 +774,7 @@ ninja_cycle_mode(iPlayer)
 	Player[iPlayer][ShadowPendingRift] = 0
 	Player[iPlayer][Mode] = (Player[iPlayer][Mode] + 1) % 3
 	Player[iPlayer][ShadowAimedRift] = 0
+	shadow_update_ability2_name(iPlayer)
 	ninja_update_ability_target(iPlayer)
 }
 
@@ -958,12 +948,15 @@ public efk_ability_pre(iPlayer, iTarget)
 	return PLUGIN_CONTINUE
 }
 
-public efk_ability3(iPlayer)
+public efk_ability2(iPlayer)
 {
-	if (Player[iPlayer][Mode] == NINJA_MODE_SHADOW)
-		return shadow_launch_orb(iPlayer)
+	if (Player[iPlayer][Mode] != NINJA_MODE_SHADOW)
+		return PLUGIN_HANDLED
 
-	return PLUGIN_CONTINUE
+	if (shadow_has_rifts(iPlayer))
+		return shadow_jump(iPlayer)
+
+	return shadow_launch_orb(iPlayer)
 }
 
 public efk_ability(iPlayer)
@@ -1279,11 +1272,43 @@ shadow_spawn_rifts(iPlayer, iTarget)
 	if (!shadow_calculate_origins(iPlayer, iTarget))
 		return
 
+	new bool:bCreated
 	for (new i; i < 3; i++)
 	{
 		if (g_bShadowRiftPositionValid[iPlayer][i])
+		{
 			shadow_create_rift(iPlayer, iTarget, g_vShadowRiftOrigins[iPlayer][i], i)
+			bCreated = true
+		}
 	}
+
+	if (bCreated)
+	{
+		kc_player_set_abil2_charge(iPlayer, 100.0)
+		shadow_update_ability2_name(iPlayer)
+	}
+}
+
+bool:shadow_has_rifts(iPlayer)
+{
+	new iRift = NULLENT
+	while ((iRift = rg_find_ent_by_class(iRift, CLASSNAME_SHADOW_RIFT)))
+	{
+		if (get_entvar(iRift, var_owner) == iPlayer && get_entvar(iRift, var_shadow_endtime) > get_gametime())
+			return true
+	}
+	return false
+}
+
+shadow_update_ability2_name(iPlayer)
+{
+	if (Player[iPlayer][Mode] != NINJA_MODE_SHADOW)
+	{
+		kc_player_set_ability2_name(iPlayer, "")
+		return
+	}
+
+	kc_player_set_ability2_name(iPlayer, shadow_has_rifts(iPlayer) ? "Teleport to rift" : ABIL2_NAME)
 }
 
 bool:shadow_can_jump(iPlayer)
@@ -1738,6 +1763,8 @@ shadow_remove_rift(iRift)
 		Player[iOwner][ShadowAimedRift] = 0
 
 	rg_remove_entity(iRift)
+	if (1 <= iOwner <= MaxClients && Player[iOwner][Knife] == g_iKnifeId)
+		shadow_update_ability2_name(iOwner)
 }
 
 shadow_remove_owned(iOwner)
