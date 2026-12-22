@@ -1620,11 +1620,11 @@ shadow_create_rift(iOwner, iTarget, const Float:vOrigin[3], iSlot)
 	set_entvar(iRift, var_shadow_phase, iPhase)
 	set_entvar(iRift, var_frame, float(iPhase))
 	set_entvar(iRift, var_rendercolor, Float:{255.0, 255.0, 255.0})
-	set_entvar(iRift, var_shadow_startorigin, vStartOrigin)
+	set_entvar(iRift, var_shadow_startorigin, vOrigin)
 	set_entvar(iRift, var_shadow_endorigin, vOrigin)
 	set_entvar(iRift, var_shadow_spread_starttime, fGameTime)
-	set_entvar(iRift, var_shadow_spread_endtime, fGameTime + SHADOW_RIFT_SPREAD_TIME)
-	set_entvar(iRift, var_movetype, MOVETYPE_NOCLIP)
+	set_entvar(iRift, var_shadow_spread_endtime, 0.0)
+	set_entvar(iRift, var_movetype, MOVETYPE_NONE)
 	set_entvar(iRift, var_solid, SOLID_NOT)
 	set_entvar(iRift, var_takedamage, DAMAGE_NO)
 	set_entvar(iRift, var_shadow_hulltime, fGameTime + SHADOW_RIFT_SPREAD_TIME)
@@ -1632,7 +1632,7 @@ shadow_create_rift(iOwner, iTarget, const Float:vOrigin[3], iSlot)
 	PlayerF[iOwner][ShadowLastExpiry] = fGameTime + SHADOW_RIFT_LIFE
 	set_entvar(iRift, var_nextthink, fGameTime + SHADOW_RIFT_THINK_INTERVAL)
 
-	shadow_set_rift_scale(iRift, 0.0)
+	shadow_set_rift_scale(iRift, 1.0)
 	SetThink(iRift, "shadow_rift_think")
 	shadow_update_spread_velocity(iRift, fGameTime)
 	return iRift
@@ -1845,9 +1845,11 @@ bool:shadow_damage_segment(iPlayer, const Float:vStart[3], const Float:vEnd[3])
 		if (iTarget == iPlayer || !is_user_alive(iTarget))
 			continue
 
-		new Float:vOrigin[3], Float:vOffset[3], Float:vClosest[3]
+		new Float:vOrigin[3], Float:vMins[3], Float:vMaxs[3], Float:vOffset[3], Float:vClosest[3]
 		get_entvar(iTarget, var_origin, vOrigin)
-		vOrigin[2] += 36.0
+		get_entvar(iTarget, var_mins, vMins)
+		get_entvar(iTarget, var_maxs, vMaxs)
+		vOrigin[2] += (vMins[2] + vMaxs[2]) * 0.5
 		xs_vec_sub(vOrigin, vStart, vOffset)
 		new Float:fAlong = floatclamp(xs_vec_dot(vOffset, vSegment) / fLengthSq, 0.0, 1.0)
 		xs_vec_mul_scalar(vSegment, fAlong, vClosest)
