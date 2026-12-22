@@ -851,7 +851,7 @@ public efk_status_draw(iPlayer, iSubject, iKnifeId)
 	// Keep Ninja's mode hint on the status channel so it cannot overwrite the skills.
 	if (szAbilName[0] && PlayerF[iSubject][InvisibleTime] <= 0.0)
 	{
-		set_hudmessage(180, 220, 255, 0.01, -0.79, 0, 0.0, 0.2, 0.0, 0.0, HUDCHANNEL_STATUS)
+		set_hudmessage(180, 220, 255, 0.01, -0.76, 0, 0.0, 0.2, 0.0, 0.0, HUDCHANNEL_STATUS)
 		show_hudmessage(iPlayer, szAbilName)
 	}
 
