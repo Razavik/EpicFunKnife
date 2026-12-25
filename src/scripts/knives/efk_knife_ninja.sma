@@ -28,7 +28,7 @@ new const PLUGIN[] = "EFK: Ninja Knife"
 #define Player[%1][%2]		g_player_data[%1 - 1][%2]
 #define PlayerF[%1][%2]		g_player_data_f[%1 - 1][%2]
 
-new const MODEL_V_KNIFE[] = "models/next21_efk/v_ninja_rift_v15.mdl"
+new const MODEL_V_KNIFE[] = "models/next21_efk/v_ninja_rift_v16.mdl"
 new const MODEL_V_KNIFE_I[] = "models/next21_efk/v_ninja_knife_i_b02.mdl"
 new const MODEL_P_KNIFE[] = "models/next21_efk/p_ninja_knife.mdl"
 
