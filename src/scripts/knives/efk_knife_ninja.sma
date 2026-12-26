@@ -30,6 +30,7 @@ new const PLUGIN[] = "EFK: Ninja Knife"
 
 new const MODEL_V_KNIFE[] = "models/next21_efk/v_ninja_rift_v18.mdl"
 new const MODEL_V_KNIFE_I[] = "models/next21_efk/v_ninja_knife_i_b02.mdl"
+new const MODEL_MIMIC[] = "models/next21_efk/ninja_mimic_v1.mdl"
 new const MODEL_P_KNIFE[] = "models/next21_efk/p_ninja_knife.mdl"
 
 #define SOUND_KNIFE_HIT1	"next21_efk/ninja_knife_hit1.wav"
@@ -90,6 +91,16 @@ new const SOUND_SHADOW_IMPACT[] = "next21_efk/ninja_shadow_impact_v2.wav"
 
 #define TIME_FAKE		10.0
 
+#define KNIFE_SLASH_CROUCH	11
+#define KNIFE_SLASH			13
+#define FAKE_ATTACK_RATE	192.0	// 256 * 30 fps / 40 intervals
+
+// Indexed by PLAYER_SEQ_* from efk_player_b7.mdl.
+new const Float:FAKE_FRAMES[] = {0.0, 60.0, 30.0, 32.0, 36.0, 30.0, 60.0, 60.0, 50.0, 60.0}
+new const Float:FAKE_FPS[] = {0.0, 15.0, 10.0, 30.0, 60.0, 30.0, 30.0, 30.0, 30.0, 24.0}
+new const Float:FAKE_STRIDE[] = {0.0, 0.0, 0.0, 58.36, 138.16, 67.97, 0.0, 0.0, 0.0, 0.0}
+new bool:g_bMimicModel, g_pGravity, g_pStepSize
+
 enum _:ViewSeq
 {
 	VIEW_SEQ_IDLE,
@@ -116,6 +127,7 @@ new const NINJA_MODE_NAMES[][] =
 	"Glitch Rift"
 }
 
+#define var_fake_expiry				var_fuser1
 #define var_fakeowner				var_iuser2
 #define var_shadow_endtime			var_fuser1
 #define var_shadow_spread_starttime	var_fuser2
@@ -131,12 +143,17 @@ enum _:Player_Properties
 	Knife,
 	Team,
 	Mode,
-	FakeSeq,
+	FakeGait,
+	FakeLastGait,
+	FakeButtons,
+	FakeYaw,
+	FakePitch,
+	bool:FakeDucked,
+	bool:FakeBackward,
+	bool:FakeSlashDucked,
 	FakeMode,
 	FakeSkeleton,
 	FakeShell,
-	FakeKnife,
-	FakeHat,
 	CanSwap,
 	ShadowAimedRift,
 	ShadowPendingRift,
@@ -151,12 +168,15 @@ enum _:Player_Properties_F
 {
 	Float:InvisibleTime,
 	Float:FakeVelocity[3],
-	Float:FakeModeDelay,
+	Float:FakeView[3],
+	Float:FakeLastOrigin[3],
+	Float:FakeLastTime,
+	Float:FakeFrame,
 	Float:FakeSolidDelay,
-	Float:FakeInvisTimeDelay,
-	Float:FakeRenderDalay,
-	Float:FakeAttackDalay,
-	Float:FakeStepDelay,
+	Float:FakeRenderDelay,
+	Float:FakeAttackEnd,
+	Float:FakeStepDistance,
+	Float:FakeStepCheck,
 	Float:ShadowAimTime,
 	Float:ShadowLastExpiry,
 	Float:ShadowJumpTime,
@@ -176,6 +196,10 @@ g_pShadowShatter, g_pShadowImpact, g_pShadowCut, g_pShadowBeam
 
 public plugin_precache()
 {
+	g_bMimicModel = file_exists(MODEL_MIMIC) != 0
+	if (g_bMimicModel)
+		precache_model(MODEL_MIMIC)
+
 	g_pKnifeVStr = engfunc(EngFunc_AllocString, MODEL_V_KNIFE)
 	g_pKnifeInvisVStr = engfunc(EngFunc_AllocString, MODEL_V_KNIFE_I)
 	precache_model(MODEL_V_KNIFE)
@@ -209,6 +233,8 @@ public plugin_precache()
 public plugin_init()
 {
 	register_plugin(PLUGIN, EFK_VERSION, "Next21 Team")
+	g_pGravity = get_cvar_pointer("sv_gravity")
+	g_pStepSize = get_cvar_pointer("sv_stepsize")
 
 	g_iKnifeId = kc_register_knife(KNIFE_CLASSNAME, KNIFE_MENUDESC, KNIFE_CHATDESC,
 		g_pKnifeVStr, engfunc(EngFunc_AllocString, MODEL_P_KNIFE),
@@ -250,6 +276,7 @@ public client_putinserver(iPlayer)
 	PlayerF[iPlayer][ShadowFovEndTime] = 0.0
 	Player[iPlayer][IsAlive] = false
 	Player[iPlayer][Team] = 0
+	Player[iPlayer][Knife] = 0
 	Player[iPlayer][Mode] = NINJA_MODE_INVISION
 	Player[iPlayer][ShadowPendingRift] = 0
 	Player[iPlayer][ShadowUsePressed] = false
@@ -263,8 +290,7 @@ public client_disconnected(iPlayer)
 	Player[iPlayer][Team] = 0
 	shadow_remove_owned(iPlayer)
 
-	if (Player[iPlayer][FakeSkeleton])
-		fakeplayer_think(Player[iPlayer][FakeSkeleton])
+	fake_remove(iPlayer)
 }
 
 public fw_PlayerSpawn(iPlayer)
@@ -273,7 +299,7 @@ public fw_PlayerSpawn(iPlayer)
 	{
 		shadow_reset_fov(iPlayer)
 		Player[iPlayer][IsAlive] = true
-		PlayerF[iPlayer][FakeRenderDalay] = 0.0
+		PlayerF[iPlayer][FakeRenderDelay] = 0.0
 		PlayerF[iPlayer][InvisibleTime] = 0.0
 		PlayerF[iPlayer][ShadowJumpTime] = 0.0
 		Player[iPlayer][ShadowUsePressed] = false
@@ -282,12 +308,10 @@ public fw_PlayerSpawn(iPlayer)
 		if (Player[iPlayer][Knife] == g_iKnifeId)
 			ninja_update_ability_target(iPlayer)
 
-		if (Player[iPlayer][FakeSkeleton])
-			fakeplayer_think(Player[iPlayer][FakeSkeleton])
+		fake_remove(iPlayer)
 	}
 }
 
-new const Float:STEP_DELAY = 0.308333333334
 new const STEP_SOUNDS[][] = {
 	"player/pl_step1.wav",
 	"player/pl_step2.wav",
@@ -318,27 +342,14 @@ public fw_PostThink(iPlayer)
 		return HAM_IGNORED
 	}
 
-	static iPlayerSeq, iFakeModeButton, iSwapButton
-
-	if (fGameTime < kc_player_get_swap(iPlayer))
+	if (PlayerF[iPlayer][FakeRenderDelay] > 0.0 && PlayerF[iPlayer][FakeRenderDelay] <= fGameTime)
 	{
-		iFakeModeButton = IN_RELOAD
-		iSwapButton = IN_USE
-	}
-	else
-	{
-		iFakeModeButton = IN_USE
-		iSwapButton = IN_RELOAD
-	}
-
-	if (PlayerF[iPlayer][FakeRenderDalay] > 0.0 && PlayerF[iPlayer][FakeRenderDalay] <= fGameTime)
-	{
-		if (Player[iPlayer][FakeSkeleton])
+		if (Player[iPlayer][FakeShell] && !is_nullent(Player[iPlayer][FakeShell]))
 		{
 			set_entvar(Player[iPlayer][FakeShell], var_renderamt, 16.0)
 			set_entvar(Player[iPlayer][FakeShell], var_rendermode, kRenderNormal)
 		}
-		PlayerF[iPlayer][FakeRenderDalay] = 0.0
+		PlayerF[iPlayer][FakeRenderDelay] = 0.0
 
 		if (pev(iPlayer, pev_viewmodel) != g_pKnifeInvisVStr)
 		{
@@ -349,209 +360,31 @@ public fw_PostThink(iPlayer)
 			kc_player_invision(iPlayer, INVISTIME, Player[iPlayer][FakeSkeleton], 0)
 	}
 
-	static iFakeSkeleton
-	iFakeSkeleton = Player[iPlayer][FakeSkeleton]
-
-	if (!iFakeSkeleton)
+	new iFake = Player[iPlayer][FakeSkeleton]
+	if (!iFake)
 		return HAM_IGNORED
 
-	static iSeq
-	iSeq = get_entvar(iFakeSkeleton, var_sequence)
-	if (iSeq == 6 || iSeq == 7 || iSeq == 16 || iSeq == 17)
-	{
-		if (PlayerF[iPlayer][FakeStepDelay] < fGameTime
-			&& get_entvar(iFakeSkeleton, var_flags) & FL_ONGROUND)
-			{
-				PlayerF[iPlayer][FakeStepDelay] = fGameTime + STEP_DELAY
-				emit_sound(iFakeSkeleton, CHAN_BODY, STEP_SOUNDS[random(4)], 1.0, ATTN_IDLE, 0, PITCH_NORM)
-			}
-	}
+	new iButtons = get_entvar(iPlayer, var_button)
+	new iPressed = iButtons & ~Player[iPlayer][FakeButtons]
+	Player[iPlayer][FakeButtons] = iButtons
+	if (!(iPressed & (IN_USE | IN_RELOAD)) || kc_player_in_silence(iPlayer))
+		return HAM_IGNORED
 
-	if (PlayerF[iPlayer][FakeModeDelay] < fGameTime)
-	{
-		if ((get_entvar(iPlayer, var_button) & iFakeModeButton) && !kc_player_in_silence(iPlayer))
-		{
-			PlayerF[iPlayer][FakeModeDelay] = fGameTime + 0.25
-			Player[iPlayer][FakeMode] = Player[iPlayer][FakeMode] == MODE_LASTMOVE ? MODE_FOLLOW : MODE_LASTMOVE
-		}
-	}
-
-	if (Player[iPlayer][CanSwap] && PlayerF[iPlayer][InvisibleTime] == 0.0 && (get_entvar(iPlayer, var_button) & iSwapButton)
-		&& kc_player_get_capture(iPlayer) == CAPTURE_NONE && !kc_player_in_silence(iPlayer))
-	{
-		static seq
-		iPlayerSeq = get_entvar(iPlayer, var_gaitsequence)
-
-		switch (iPlayerSeq)
-		{
-			case 1: seq = 0 // idle
-			case 2: seq = 2 // crouch_idle
-			case 3: seq = 4 // walk
-			case 4: seq = 6 // run
-			case 5: seq = 8 // crouch_run
-			default: seq = -1
-		}
-
-		if (seq != -1)
-		{
-			new Float:vOrigin[2][3], Float:vVelocity[3], Float:vAngles[2][3], blend[2]
-
-			get_entvar(iPlayer, var_origin, vOrigin[0])
-			get_entvar(iFakeSkeleton, var_origin, vOrigin[1])
-
-			get_entvar(iPlayer, var_velocity, PlayerF[iPlayer][FakeVelocity])
-			get_entvar(iFakeSkeleton, var_velocity, vVelocity)
-
-			vAngles[0][0] = 0.0
-			vAngles[0][1] = get_member(iPlayer, m_flGaityaw)
-			vAngles[0][2] = 0.0
-
-			get_entvar(iFakeSkeleton, var_angles, vAngles[1])
-
-			pev(iPlayer, pev_blending, blend)
-
-			if (blend[0] <= 128)
-			{
-				blend[0] = min(blend[0], 127)
-				set_pev(iFakeSkeleton, pev_blending_0, blend[0] * 2)
-			}
-			else
-			{
-				set_pev(iFakeSkeleton, pev_blending_0, (blend[0] - 128) * 2)
-				seq++
-			}
-
-			if ((iPlayerSeq == 2 || iPlayerSeq == 5) && Player[iPlayer][FakeSeq] != 2 && Player[iPlayer][FakeSeq] != 5)
-			{
-				vOrigin[1][2] += 18.0
-
-				engfunc(EngFunc_SetSize, iFakeSkeleton, {-16.0, -16.0, -18.0 }, { 16.0,  16.0,  32.0 })
-			}
-			else if ((Player[iPlayer][FakeSeq] == 2 || Player[iPlayer][FakeSeq] == 5) && iPlayerSeq != 2 && iPlayerSeq != 5)
-			{
-				set_entvar(iPlayer, var_flags, get_entvar(iPlayer, var_flags) | FL_DUCKING)
-				engfunc(EngFunc_SetSize, iPlayer, {-16.0, -16.0, -18.0 }, { 16.0,  16.0,  32.0 })
-
-				engfunc(EngFunc_SetSize, iFakeSkeleton, {-16.0, -16.0, -36.0 }, { 16.0,  16.0,  36.0 })
-			}
-
-			engfunc(EngFunc_SetOrigin, iFakeSkeleton, vOrigin[0])
-			engfunc(EngFunc_SetOrigin, iPlayer, vOrigin[1])
-
-			set_entvar(iFakeSkeleton, var_origin, vOrigin[0])
-			set_entvar(iPlayer, var_origin, vOrigin[1])
-			set_entvar(iFakeSkeleton, var_angles, vAngles[0])
-			set_entvar(iFakeSkeleton, var_sequence, seq)
-			set_entvar(iFakeSkeleton, var_framerate, (iPlayerSeq == 3 ? 2.0 : 1.0))
-
-			set_entvar(iPlayer, var_velocity, vVelocity)
-			set_entvar(iPlayer, var_angles, vAngles[1])
-			set_entvar(iPlayer, var_fixangle, 1)
-
-			checkstuck(iPlayer)
-
-			Player[iPlayer][FakeSeq] = iPlayerSeq
-			Player[iPlayer][CanSwap] = 0
-		}
-	}
-
-	if (PlayerF[iPlayer][FakeSolidDelay] && PlayerF[iPlayer][FakeSolidDelay] <= fGameTime)
-	{
-		set_entvar(iFakeSkeleton, var_solid, SOLID_BBOX)
-		set_entvar(iFakeSkeleton, var_gravity, GRAVITY)
-
-		PlayerF[iPlayer][FakeSolidDelay] = 0.0
-
-		new Float:vMins[3], Float:vMaxs[3]
-		get_entvar(iFakeSkeleton, var_mins, vMins)
-		get_entvar(iFakeSkeleton, var_maxs, vMaxs)
-
-		engfunc(EngFunc_SetSize, iFakeSkeleton, vMins, vMaxs)
-	}
-
-	if (!PlayerF[iPlayer][FakeAttackDalay])
+	new bool:bSwapped = fGameTime < kc_player_get_swap(iPlayer)
+	if (iPressed & (bSwapped ? IN_RELOAD : IN_USE))
 	{
 		if (Player[iPlayer][FakeMode] == MODE_FOLLOW)
 		{
-			static blend[2], seq, Float:vecAngles[3]
-			pev(iPlayer, pev_blending, blend)
-			iPlayerSeq = get_entvar(iPlayer, var_gaitsequence)
-
-			switch (iPlayerSeq)
-			{
-				case 1: seq = 0 // idle
-				case 2: seq = 2 // crouch_idle
-				case 3: seq = 4 // walk
-				case 4: seq = 6 // run
-				case 5: seq = 8 // crouch_run
-				default: seq = -1
-			}
-
-			if (seq != -1)
-			{
-				get_entvar(iPlayer, var_velocity, PlayerF[iPlayer][FakeVelocity])
-
-				if (blend[0] <= 128)
-				{
-					blend[0] = min(blend[0], 127)
-					set_pev(iFakeSkeleton, pev_blending_0, blend[0] * 2)
-				}
-				else
-				{
-					set_pev(iFakeSkeleton, pev_blending_0, (blend[0] - 128) * 2)
-					seq++
-				}
-
-				vecAngles[0] = 0.0
-				vecAngles[1] = get_member(iPlayer, m_flGaityaw)
-				vecAngles[2] = 0.0
-
-				if (Player[iPlayer][FakeSeq] != iPlayerSeq)
-				{
-					if ((iPlayerSeq == 2 || iPlayerSeq == 5) && Player[iPlayer][FakeSeq] != 2 && Player[iPlayer][FakeSeq] != 5)
-					{
-						new Float:vOrigin[3]
-						get_entvar(iFakeSkeleton, var_origin, vOrigin)
-						vOrigin[2] -= 18.0
-						engfunc(EngFunc_SetOrigin, iFakeSkeleton, vOrigin)
-						set_entvar(iFakeSkeleton, var_origin, vOrigin)
-						engfunc(EngFunc_SetSize, iFakeSkeleton, {-16.0, -16.0, -18.0 }, { 16.0,  16.0,  32.0 })
-					}
-					else if ((Player[iPlayer][FakeSeq] == 2 || Player[iPlayer][FakeSeq] == 5) && iPlayerSeq != 2 && iPlayerSeq != 5)
-					{
-						new Float:vOrigin[3]
-						get_entvar(iFakeSkeleton, var_origin, vOrigin)
-						vOrigin[2] += 18.0
-						engfunc(EngFunc_SetOrigin, iFakeSkeleton, vOrigin)
-						set_entvar(iFakeSkeleton, var_origin, vOrigin)
-						engfunc(EngFunc_SetSize, iFakeSkeleton, {-16.0, -16.0, -36.0 }, { 16.0,  16.0,  36.0 })
-
-						checkstuck(iPlayer)
-					}
-
-					set_entvar(iFakeSkeleton, var_frame, 0.0)
-
-					Player[iPlayer][FakeSeq] = iPlayerSeq
-				}
-
-				set_entvar(iFakeSkeleton, var_angles, vecAngles)
-				set_entvar(iFakeSkeleton, var_sequence, seq)
-				set_entvar(iFakeSkeleton, var_framerate, (iPlayerSeq == 3 ? 2.0 : 1.0))
-			}
+			fake_capture(iPlayer, iFake, fGameTime)
+			Player[iPlayer][FakeMode] = MODE_LASTMOVE
 		}
-	}
-	else if (PlayerF[iPlayer][FakeAttackDalay] <= fGameTime)
-	{
-		set_entvar(iFakeSkeleton, var_sequence, get_entvar(iFakeSkeleton, var_sequence) - 10)
-		set_entvar(iFakeSkeleton, var_framerate, (iPlayerSeq == 3 ? 2.0 : 1.0))
-
-		PlayerF[iPlayer][FakeAttackDalay] = 0.0
+		else
+			Player[iPlayer][FakeMode] = MODE_FOLLOW
 	}
 
-	static Float:vVelocity[3]
-	get_entvar(iFakeSkeleton, var_velocity, vVelocity)
-	PlayerF[iPlayer][FakeVelocity][2] = vVelocity[2]
-	set_entvar(iFakeSkeleton, var_velocity, PlayerF[iPlayer][FakeVelocity])
+	if ((iPressed & (bSwapped ? IN_USE : IN_RELOAD)) && Player[iPlayer][CanSwap]
+		&& !PlayerF[iPlayer][InvisibleTime] && kc_player_get_capture(iPlayer) == CAPTURE_NONE)
+		fake_swap(iPlayer, iFake, fGameTime)
 
 	return HAM_IGNORED
 }
@@ -637,15 +470,17 @@ public fw_PlayerKilled(iVictim)
 {
 	shadow_reset_fov(iVictim)
 	Player[iVictim][IsAlive] = false
-	PlayerF[iVictim][FakeRenderDalay] = 0.0
+	PlayerF[iVictim][FakeRenderDelay] = 0.0
 	shadow_remove_owned(iVictim)
 
-	if (Player[iVictim][FakeSkeleton])
-		fakeplayer_think(Player[iVictim][FakeSkeleton])
+	fake_remove(iVictim)
 }
 
 public efk_player_change_team(iPlayer, iTeam)
 {
+	if (Player[iPlayer][Team] != iTeam)
+		fake_remove(iPlayer)
+
 	Player[iPlayer][Team] = iTeam
 	Player[iPlayer][ShadowPendingRift] = 0
 	shadow_remove_owned(iPlayer)
@@ -653,95 +488,61 @@ public efk_player_change_team(iPlayer, iTeam)
 
 public fw_FakeDamage(iEnt, iInflictor, iAttacker)
 {
-	if (is_nullent(iEnt))
+	if (GetHamReturnStatus() == HAM_SUPERCEDE || is_nullent(iEnt) || get_entvar(iEnt, var_impulse) != IMPULSE_FAKEPLAYER)
 		return HAM_IGNORED
-
-	if (get_entvar(iEnt, var_impulse) != IMPULSE_FAKEPLAYER)
-		return HAM_IGNORED
-
-	for (new i = 1; i <= MaxClients; i++)
-	{
-		if (iEnt != Player[i][FakeSkeleton])
-			continue
-
-		if (is_entity_player(iAttacker))
-		{
-			if (iAttacker != i && Player[iAttacker][Team] == Player[i][Team])
-				return HAM_SUPERCEDE
-
-			if (iAttacker == iInflictor && Player[iAttacker][Team] != Player[i][Team] &&
-				kc_player_get_vision(iAttacker) != VISION_BLIND && !kc_player_in_freeze(iAttacker) && !kc_player_in_chill(iAttacker))
-			{
-				send_msg_ScreenFade((1<<12), (1<<8), (1<<4), {255, 255, 255}, 100, MSG_ONE, _, iAttacker)
-			}
-		}
-
-		new Float:vOrigin[3]
-		get_entvar(iEnt, var_origin, vOrigin)
-
-		send_msg_TE_SPRITE(vOrigin, sprIllusion, 8, 100)
-
-		Player[i][FakeSkeleton] = 0
-		Player[i][FakeShell] = 0
-		Player[i][FakeKnife] = 0
-		Player[i][FakeHat] = 0
-
-		Player[i][CanSwap] = 0
-
-		kc_invision_unfake(i)
-	}
-
-	new iPartEnt = NULLENT
-	while ((iPartEnt = rg_find_ent_by_aiment(iPartEnt, CLASSNAME_FAKEPART, iEnt)))
-		rg_remove_entity(iPartEnt)
-
-	return HAM_IGNORED
-}
-
-public fakeplayer_think(iEnt)
-{
-	new iPartEnt = NULLENT
-	while ((iPartEnt = rg_find_ent_by_aiment(iPartEnt, CLASSNAME_FAKEPART, iEnt)))
-		rg_remove_entity(iPartEnt)
-
-	new Float:vOrigin[3]
-	get_entvar(iEnt, var_origin, vOrigin)
-
-	send_msg_TE_SPRITE(vOrigin, sprIllusion, 8, 100)
 
 	new iOwner = get_entvar(iEnt, var_fakeowner)
+	if (!(1 <= iOwner <= MaxClients) || Player[iOwner][FakeSkeleton] != iEnt)
+		return HAM_IGNORED
+
+	if (is_entity_player(iAttacker))
+	{
+		if (iAttacker != iOwner && Player[iAttacker][Team] == Player[iOwner][Team])
+			return HAM_SUPERCEDE
+
+		if (iAttacker == iInflictor && Player[iAttacker][Team] != Player[iOwner][Team]
+			&& kc_player_get_vision(iAttacker) != VISION_BLIND && !kc_player_in_freeze(iAttacker) && !kc_player_in_chill(iAttacker))
+			send_msg_ScreenFade((1<<12), (1<<8), (1<<4), {255, 255, 255}, 100, MSG_ONE, _, iAttacker)
+	}
+
+	fake_remove(iOwner)
+	SetHamReturnInteger(1)
+	return HAM_SUPERCEDE
+}
+
+fake_remove(iOwner)
+{
+	new iEnt = Player[iOwner][FakeSkeleton]
+	if (!iEnt)
+		return
 
 	Player[iOwner][FakeSkeleton] = 0
 	Player[iOwner][FakeShell] = 0
-	Player[iOwner][FakeKnife] = 0
-	Player[iOwner][FakeHat] = 0
-
 	Player[iOwner][CanSwap] = 0
-
 	kc_invision_unfake(iOwner)
 
+	if (is_nullent(iEnt) || get_entvar(iEnt, var_impulse) != IMPULSE_FAKEPLAYER || get_entvar(iEnt, var_fakeowner) != iOwner)
+		return
+
+	new iPart = NULLENT
+	while ((iPart = rg_find_ent_by_aiment(iPart, CLASSNAME_FAKEPART, iEnt)))
+		rg_remove_entity(iPart)
+
+	new Float:vOrigin[3]
+	get_entvar(iEnt, var_origin, vOrigin)
+	send_msg_TE_SPRITE(vOrigin, sprIllusion, 8, 100)
+	set_entvar(iEnt, var_takedamage, DAMAGE_NO)
+	set_entvar(iEnt, var_solid, SOLID_NOT)
 	rg_remove_entity(iEnt)
 }
 
 public fakeplayer_touch(iEnt, iOther)
 {
-	if (!iEnt)
-		return HC_CONTINUE
-
-	new iOwner = get_entvar(iEnt, var_fakeowner)
-
-	if (is_entity_player(iOther))
+	if (iOther > MaxClients && get_entvar(iOther, var_impulse) == IMPULSE_FIELD_WALL)
 	{
-		if (PlayerF[iOwner][FakeSolidDelay])
-			PlayerF[iOwner][FakeSolidDelay] = get_gametime() + 0.1
-	}
-	else
-	{
-		if (get_entvar(iOther, var_impulse) == IMPULSE_FIELD_WALL)
-		{
-			if (Player[get_entvar(iOther, var_owner)][Team] != Player[iOwner][Team])
-				fakeplayer_think(iEnt)
-		}
+		new iOwner = get_entvar(iEnt, var_fakeowner), iFieldOwner = get_entvar(iOther, var_owner)
+		if (1 <= iFieldOwner <= MaxClients && Player[iOwner][FakeSkeleton] == iEnt && Player[iFieldOwner][Team] != Player[iOwner][Team])
+			fake_remove(iOwner)
 	}
 
 	return HC_CONTINUE
@@ -765,14 +566,14 @@ public efk_ability_toggle(iPlayer)
 
 ninja_cycle_mode(iPlayer)
 {
+	PlayerF[iPlayer][FakeRenderDelay] = 0.0
 	shadow_reset_fov(iPlayer)
 	shadow_remove_orbs(iPlayer)
 	PlayerF[iPlayer][ShadowComboEndTime] = 0.0
 	if (PlayerF[iPlayer][InvisibleTime] > 0.0)
 		kc_player_uninvision(iPlayer)
 
-	if (Player[iPlayer][FakeSkeleton])
-		fakeplayer_think(Player[iPlayer][FakeSkeleton])
+	fake_remove(iPlayer)
 
 	Player[iPlayer][ShadowUsePressed] = false
 	Player[iPlayer][ShadowPendingRift] = 0
@@ -823,11 +624,11 @@ public efk_charge_draw_pre(iPlayer, iSubject, iKnifeId)
 			formatex(szAbility, charsmax(szAbility), "%s (E) (%dpt)", ABIL2_NAME,
 				floatround(kc_player_get_abil2_charge(iSubject), floatround_floor))
 	}
-	else if (Player[iSubject][FakeSkeleton] && PlayerF[iSubject][InvisibleTime] <= 0.0)
+	else if (Player[iSubject][FakeSkeleton])
 	{
 		new iLen = formatex(szHints, charsmax(szHints), "%L^n", iPlayer,
 			Player[iSubject][FakeMode] == MODE_FOLLOW ? "FAKE_MODE_FOLLOW" : "FAKE_MODE_LASTMOVE")
-		if (Player[iSubject][CanSwap])
+		if (Player[iSubject][CanSwap] && PlayerF[iSubject][InvisibleTime] <= 0.0)
 		{
 			if (bSilenced)
 				add(szHints, charsmax(szHints), "...NO SIGNAL...^n")
@@ -868,15 +669,14 @@ public efk_change_knife_core_post(iPlayer, iKnifeId)
 		kc_player_uninvision(iPlayer)
 
 	Player[iPlayer][Knife] = iKnifeId
-	PlayerF[iPlayer][FakeRenderDalay] = 0.0
+	PlayerF[iPlayer][FakeRenderDelay] = 0.0
 
 	if (iKnifeId != g_iKnifeId)
 		shadow_remove_owned(iPlayer)
 	else
 		ninja_update_ability_target(iPlayer)
 
-	if (Player[iPlayer][FakeSkeleton])
-		fakeplayer_think(Player[iPlayer][FakeSkeleton])
+	fake_remove(iPlayer)
 }
 
 public efk_uninvisible(iPlayer)
@@ -923,7 +723,7 @@ public efk_ability_pre(iPlayer, iTarget)
 	if (!iTarget)
 		return PLUGIN_CONTINUE
 
-	for (new i = 1, Float:fDist; i < MaxClients; i++)
+	for (new i = 1, Float:fDist; i <= MaxClients; i++)
 	{
 		if (Player[i][FakeSkeleton] == iTarget && Player[iPlayer][Team] != Player[i][Team])
 		{
@@ -1005,7 +805,7 @@ public efk_ability(iPlayer)
 	if (Player[iPlayer][Mode] == NINJA_MODE_KAMUI)
 	{
 		Player[iPlayer][CanSwap] = 0
-		PlayerF[iPlayer][FakeRenderDalay] = 0.0
+		PlayerF[iPlayer][FakeRenderDelay] = 0.0
 
 		kc_player_unfreeze(iPlayer)
 		kc_player_unchill(iPlayer)
@@ -1021,7 +821,7 @@ public efk_ability(iPlayer)
 		return PLUGIN_CONTINUE
 	}
 
-	PlayerF[iPlayer][FakeRenderDalay] = fGameTime + 0.1
+	PlayerF[iPlayer][FakeRenderDelay] = fGameTime + 0.1
 
 	new plFlags = get_entvar(iPlayer, var_flags)
 	if (!(plFlags & FL_ONGROUND) || (plFlags & FL_INWATER))
@@ -1031,34 +831,28 @@ public efk_ability(iPlayer)
 	if ((plBut & IN_DUCK) && !(plFlags & FL_DUCKING))
 		return PLUGIN_CONTINUE
 
-	new iFakeSkeleton = Player[iPlayer][FakeSkeleton]
+	fake_remove(iPlayer)
 
-	if (iFakeSkeleton)
-		fakeplayer_think(iFakeSkeleton)
-
-	iFakeSkeleton = rg_create_entity(SZ_INFO_TARGET)
+	new iFakeSkeleton = rg_create_entity(SZ_INFO_TARGET)
 	if (is_nullent(iFakeSkeleton))
+		return PLUGIN_CONTINUE
+
+	Player[iPlayer][FakeSkeleton] = iFakeSkeleton
+	set_fake_params(iPlayer, iFakeSkeleton, fGameTime)
+
+	new iFakeShell = rg_create_entity(SZ_INFO_TARGET)
+	if (is_nullent(iFakeShell))
 	{
-		Player[iPlayer][FakeSkeleton] = 0
+		fake_remove(iPlayer)
 		return PLUGIN_CONTINUE
 	}
 
-	Player[iPlayer][FakeSkeleton] = iFakeSkeleton
-
-	set_fake_params(iPlayer, iFakeSkeleton)
-	set_pev(iFakeSkeleton, pev_nextthink, fGameTime + TIME_FAKE)
-
-	PlayerF[iPlayer][FakeSolidDelay] = fGameTime + 0.1
-
-	new iFakeShell = rg_create_entity(SZ_INFO_TARGET)
 	Player[iPlayer][FakeShell] = iFakeShell
-
 	set_entvar(iFakeShell, var_movetype, MOVETYPE_FOLLOW)
 	set_entvar(iFakeShell, var_aiment, iFakeSkeleton)
 	set_entvar(iFakeShell, var_classname, CLASSNAME_FAKEPART)
 	set_entvar(iFakeShell, var_impulse, IMPULSE_FAKEPLAYER_SHELL)
 
-	//set_entvar(iFakeShell, var_modelindex, get_entvar(iPlayer, var_modelindex))
 	engfunc(EngFunc_SetModel, iFakeShell, fmt("models/player/%s/%s.mdl",
 		CUSTOM_PLAYER_MODEL, CUSTOM_PLAYER_MODEL))
 
@@ -1069,7 +863,11 @@ public efk_ability(iPlayer)
 	set_entvar(iFakeShell, var_renderamt, 0.1)
 
 	new iFakeKnife = rg_create_entity(SZ_INFO_TARGET)
-	Player[iPlayer][FakeKnife] = iFakeKnife
+	if (is_nullent(iFakeKnife))
+	{
+		fake_remove(iPlayer)
+		return PLUGIN_CONTINUE
+	}
 
 	set_entvar(iFakeKnife, var_movetype, MOVETYPE_FOLLOW)
 	set_entvar(iFakeKnife, var_rendermode, kRenderNormal)
@@ -1079,11 +877,9 @@ public efk_ability(iPlayer)
 	set_entvar(iFakeKnife, var_modelindex, g_pKnifePMdl)
 
 	new iHatEnt = kc_player_get_hat_ent(iPlayer)
-	if (iHatEnt)
+	new iFakeHat = iHatEnt ? rg_create_entity(SZ_INFO_TARGET) : NULLENT
+	if (!is_nullent(iFakeHat))
 	{
-		new iFakeHat = rg_create_entity(SZ_INFO_TARGET)
-		Player[iPlayer][FakeHat] = iFakeHat
-
 		set_entvar(iFakeHat, var_movetype, MOVETYPE_FOLLOW)
 		set_entvar(iFakeHat, var_rendermode, kRenderNormal)
 		set_entvar(iFakeHat, var_aiment, iFakeSkeleton)
@@ -1798,6 +1594,9 @@ shadow_remove_orbs(iOwner)
 
 public RG_CSGameRules_CleanUpMap_Post()
 {
+	for (new i = 1; i <= MaxClients; i++)
+		fake_remove(i)
+
 	new iOrb = NULLENT
 	while ((iOrb = rg_find_ent_by_class(iOrb, CLASSNAME_SHADOW_ORB)))
 		rg_remove_entity(iOrb)
@@ -1934,95 +1733,410 @@ bool:shadow_damage_segment(iPlayer, const Float:vStart[3], const Float:vEnd[3])
 	return bHit
 }
 
-set_fake_params(iOwner, iFakeSkeleton)
+set_fake_params(iOwner, iFake, Float:fNow)
 {
-	engfunc(EngFunc_SetModel, iFakeSkeleton, MODEL_PLAYER_ANIMATIONS)
-
-	new blend[2], seq, iPlayerSeq, Float:vAngles[3]
-	pev(iOwner, pev_blending, blend)
-	iPlayerSeq = get_entvar(iOwner, var_gaitsequence)
-
-	new Float:fFrameRate = (iPlayerSeq == 3 ? 2.0 : 1.0)
-
-	set_entvar(iFakeSkeleton, var_classname, CLASSNAME_FAKEPLAYER)
-	set_entvar(iFakeSkeleton, var_impulse, IMPULSE_FAKEPLAYER)
-	set_entvar(iFakeSkeleton, var_team, Player[iOwner][Team])
-	set_entvar(iFakeSkeleton, var_framerate, fFrameRate)
-	set_entvar(iFakeSkeleton, var_gravity, 0.000001)
-	set_entvar(iFakeSkeleton, var_movetype, MOVETYPE_PUSHSTEP)
-	set_entvar(iFakeSkeleton, var_solid, SOLID_TRIGGER)
-	set_entvar(iFakeSkeleton, var_rendermode, kRenderTransAlpha)
-	set_entvar(iFakeSkeleton, var_renderamt, 0.0)
-	set_entvar(iFakeSkeleton, var_takedamage, 1.0)
-	set_entvar(iFakeSkeleton, var_health, 1.0)
-	set_entvar(iFakeSkeleton, var_fakeowner, iOwner)
-
-	switch (iPlayerSeq)
-	{
-		case 1: seq = 0 // idle
-		case 2: seq = 2 // crouch_idle
-		case 3: seq = 4 // walk
-		case 4: seq = 6 // run
-		case 5: seq = 8 // crouch_run
-	}
-
-	if(blend[0] <= 128)
-	{
-		blend[0] = min(blend[0], 127)
-		set_pev(iFakeSkeleton, pev_blending_0, blend[0] * 2)
-	}
+	if (g_bMimicModel)
+		engfunc(EngFunc_SetModel, iFake, MODEL_MIMIC)
 	else
-	{
-		set_pev(iFakeSkeleton, pev_blending_0, (blend[0] - 128) * 2)
-		seq++
-	}
+		engfunc(EngFunc_SetModel, iFake, MODEL_PLAYER_ANIMATIONS)
 
-	if (iPlayerSeq == 2 || iPlayerSeq == 5)
-		engfunc(EngFunc_SetSize, iFakeSkeleton, {-16.0, -16.0, -18.0 }, { 16.0,  16.0,  32.0 })
-	else
-		engfunc(EngFunc_SetSize, iFakeSkeleton, {-16.0, -16.0, -36.0 }, { 16.0,  16.0,  36.0 })
-
-	vAngles[0] = 0.0
-	vAngles[1] = get_member(iOwner, m_flGaityaw)
-	vAngles[2] = 0.0
-
-	new main_seq = get_entvar(iOwner, var_sequence)
-	if(main_seq  == 74 || main_seq  == 76)
-	{
-		new Float:fGameTime = get_gametime()
-
-		set_entvar(iFakeSkeleton, var_sequence, seq + 10)
-		set_entvar(iFakeSkeleton, var_frame, 0.0)
-		set_entvar(iFakeSkeleton, var_animtime, fGameTime)
-		PlayerF[iOwner][FakeAttackDalay] = fGameTime + 1.366666 / fFrameRate
-	}
-	else
-	{
-		set_entvar(iFakeSkeleton, var_sequence, seq)
-		set_entvar(iFakeSkeleton, var_frame, Float:get_member(iOwner, m_flGaitframe))
-	}
-
-	set_entvar(iFakeSkeleton, var_angles, vAngles)
-
-	new Float:vOrigin[3]
-	get_entvar(iOwner, var_origin, vOrigin)
-	get_entvar(iOwner, var_velocity, PlayerF[iOwner][FakeVelocity])
-
-	engfunc(EngFunc_SetOrigin, iFakeSkeleton, vOrigin)
-	set_entvar(iFakeSkeleton, var_origin, vOrigin)
+	set_entvar(iFake, var_classname, CLASSNAME_FAKEPLAYER)
+	set_entvar(iFake, var_impulse, IMPULSE_FAKEPLAYER)
+	set_entvar(iFake, var_team, Player[iOwner][Team])
+	set_entvar(iFake, var_fakeowner, iOwner)
+	set_entvar(iFake, var_fake_expiry, fNow + TIME_FAKE)
+	set_entvar(iFake, var_movetype, MOVETYPE_PUSHSTEP)
+	set_entvar(iFake, var_solid, SOLID_TRIGGER)
+	set_entvar(iFake, var_rendermode, kRenderTransAlpha)
+	set_entvar(iFake, var_renderamt, 0.0)
+	set_entvar(iFake, var_takedamage, DAMAGE_YES)
+	set_entvar(iFake, var_health, 1.0)
 
 	Player[iOwner][FakeMode] = MODE_LASTMOVE
-	Player[iOwner][FakeSeq] = iPlayerSeq
+	Player[iOwner][FakeButtons] = get_entvar(iOwner, var_button)
+	PlayerF[iOwner][FakeSolidDelay] = fNow + 0.1
+	fake_place(iOwner, iFake, fNow)
 
-	static fakeSoldReg
-	if (!fakeSoldReg)
+	static bool:bRegistered
+	if (!bRegistered)
 	{
-		RegisterHamFromEntity(Ham_TakeDamage, iFakeSkeleton, "fw_FakeDamage")
-		fakeSoldReg = true
+		RegisterHamFromEntity(Ham_TakeDamage, iFake, "fw_FakeDamage")
+		bRegistered = true
 	}
 
-	SetThink(iFakeSkeleton, "fakeplayer_think")
-	SetTouch(iFakeSkeleton, "fakeplayer_touch")
+	SetThink(iFake, "fakeplayer_update")
+	SetTouch(iFake, "fakeplayer_touch")
+	set_entvar(iFake, var_nextthink, fNow + 0.001)
+}
+
+fake_set_hull(iFake, bool:bDuck)
+{
+	if (bDuck)
+		engfunc(EngFunc_SetSize, iFake, {-16.0, -16.0, -18.0}, {16.0, 16.0, 18.0})
+	else
+		engfunc(EngFunc_SetSize, iFake, {-16.0, -16.0, -36.0}, {16.0, 16.0, 36.0})
+}
+
+fake_place(iOwner, iFake, Float:fNow)
+{
+	Player[iOwner][FakeDucked] = (get_entvar(iOwner, var_flags) & FL_DUCKING) != 0
+	fake_set_hull(iFake, Player[iOwner][FakeDucked])
+	get_entvar(iOwner, var_origin, PlayerF[iOwner][FakeLastOrigin])
+	engfunc(EngFunc_SetOrigin, iFake, PlayerF[iOwner][FakeLastOrigin])
+	set_entvar(iFake, var_flags, get_entvar(iFake, var_flags) | FL_ONGROUND)
+	set_entvar(iFake, var_groundentity, get_entvar(iOwner, var_groundentity))
+	set_entvar(iFake, var_gravity, GRAVITY)
+	set_entvar(iFake, var_friction, 0.0)
+	PlayerF[iOwner][FakeLastTime] = fNow
+	PlayerF[iOwner][FakeStepCheck] = 0.0
+	PlayerF[iOwner][FakeStepDistance] = 0.0
+	PlayerF[iOwner][FakeFrame] = 0.0
+	Player[iOwner][FakeLastGait] = PLAYER_SEQ_DUMMY
+	fake_capture(iOwner, iFake, fNow)
+	set_entvar(iFake, var_velocity, PlayerF[iOwner][FakeVelocity])
+	fake_animate(iOwner, iFake, fNow, 0.0, 0.0, true)
+}
+
+fake_swap(iOwner, iFake, Float:fNow)
+{
+	if (PlayerF[iOwner][FakeSolidDelay] || !(get_entvar(iOwner, var_flags) & FL_ONGROUND)
+		|| !(get_entvar(iFake, var_flags) & FL_ONGROUND))
+		return
+
+	new Float:vDest[3], Float:vView[3], Float:vVelocity[3]
+	get_entvar(iFake, var_origin, vDest)
+	new bool:bDuck = (get_entvar(iOwner, var_flags) & FL_DUCKING) != 0
+	if (bDuck != Player[iOwner][FakeDucked])
+		vDest[2] += bDuck ? -18.0 : 18.0
+
+	if (!shadow_is_hull_vacant(vDest, bDuck ? HULL_HEAD : HULL_HUMAN, iFake))
+		return
+
+	get_entvar(iFake, var_velocity, vVelocity)
+	xs_vec_copy(PlayerF[iOwner][FakeView], vView)
+	new iGround = get_entvar(iFake, var_groundentity)
+	fake_place(iOwner, iFake, fNow)
+	engfunc(EngFunc_SetOrigin, iOwner, vDest)
+	set_entvar(iOwner, var_groundentity, iGround)
+	set_entvar(iOwner, var_velocity, vVelocity)
+	set_entvar(iOwner, var_v_angle, vView)
+	set_entvar(iOwner, var_angles, vView)
+	set_entvar(iOwner, var_fixangle, 1)
+	Player[iOwner][CanSwap] = 0
+}
+
+// The same straight aim can alternate between 127 and 128 when walking backwards.
+// Keep one sequence at the center so the client doesn't restart its transition.
+fake_aim(iBlend)
+{
+	return iBlend == 127 ? 128 : iBlend
+}
+
+fake_capture(iOwner, iFake, Float:fNow)
+{
+	get_entvar(iOwner, var_velocity, PlayerF[iOwner][FakeVelocity])
+	get_entvar(iOwner, var_v_angle, PlayerF[iOwner][FakeView])
+	Player[iOwner][FakeGait] = get_entvar(iOwner, var_gaitsequence)
+	Player[iOwner][FakeBackward] = Float:get_member(iOwner, m_flGaitMovement) < 0.0
+	Player[iOwner][FakeYaw] = fake_aim(get_entvar(iOwner, var_blending, 0))
+	Player[iOwner][FakePitch] = fake_aim(get_entvar(iOwner, var_blending, 1))
+
+	new Float:vAngles[3]
+	vAngles[1] = get_member(iOwner, m_flGaityaw)
+	if (vAngles[1] > 180.0)
+		vAngles[1] -= 360.0
+	else if (vAngles[1] < -180.0)
+		vAngles[1] += 360.0
+	set_entvar(iFake, var_angles, vAngles)
+
+	new iSeq = get_entvar(iOwner, var_sequence)
+	PlayerF[iOwner][FakeAttackEnd] = 0.0
+	if (iSeq == KNIFE_SLASH || iSeq == KNIFE_SLASH_CROUCH)
+	{
+		Player[iOwner][FakeSlashDucked] = iSeq == KNIFE_SLASH_CROUCH
+		new Float:fFrame = get_entvar(iOwner, var_frame)
+		PlayerF[iOwner][FakeAttackEnd] = fNow + (256.0 - fFrame) / FAKE_ATTACK_RATE
+	}
+}
+
+fake_duck(iOwner, iFake, bool:bGround)
+{
+	new bool:bDuck = (get_entvar(iOwner, var_flags) & FL_DUCKING) != 0
+	if (Player[iOwner][FakeDucked] == bDuck)
+		return
+
+	new Float:vOrigin[3]
+	get_entvar(iFake, var_origin, vOrigin)
+	if (bGround)
+		vOrigin[2] += bDuck ? -18.0 : 18.0
+
+	if (!bDuck && !shadow_is_hull_vacant(vOrigin, HULL_HUMAN, iFake))
+		return
+
+	Player[iOwner][FakeDucked] = bDuck
+	fake_set_hull(iFake, bDuck)
+	engfunc(EngFunc_SetOrigin, iFake, vOrigin)
+}
+
+// PUSHSTEP slides against a stair riser. Sweep up, across and down only when
+// the last grounded move was blocked. Never lift through a wall or onto a player.
+bool:fake_step_up(iOwner, iFake, Float:fDelta, Float:vOrigin[3])
+{
+	new Float:vUp[3], Float:vForward[3], Float:vDown[3], Float:vHit[3]
+	new iHull = Player[iOwner][FakeDucked] ? HULL_HEAD : HULL_HUMAN
+	xs_vec_copy(vOrigin, vUp)
+	vUp[2] += get_pcvar_float(g_pStepSize)
+	engfunc(EngFunc_TraceHull, vOrigin, vUp, DONT_IGNORE_MONSTERS, iHull, iFake, 0)
+	if (get_tr2(0, TR_StartSolid) || get_tr2(0, TR_AllSolid))
+		return false
+
+	get_tr2(0, TR_vecEndPos, vUp)
+	xs_vec_mul_scalar(PlayerF[iOwner][FakeVelocity], fDelta, vForward)
+	xs_vec_add(vUp, vForward, vForward)
+	vForward[2] = vUp[2]
+	engfunc(EngFunc_TraceHull, vUp, vForward, DONT_IGNORE_MONSTERS, iHull, iFake, 0)
+	new Float:fFraction
+	get_tr2(0, TR_flFraction, fFraction)
+	if (get_tr2(0, TR_StartSolid) || fFraction < 1.0)
+		return false
+
+	xs_vec_copy(vForward, vDown)
+	vDown[2] = vOrigin[2]
+	engfunc(EngFunc_TraceHull, vForward, vDown, DONT_IGNORE_MONSTERS, iHull, iFake, 0)
+	new iGround = get_tr2(0, TR_pHit)
+	get_tr2(0, TR_vecPlaneNormal, vHit)
+	if (get_tr2(0, TR_StartSolid) || vHit[2] < 0.7 || iGround < 0 || is_entity_player(iGround))
+		return false
+
+	get_tr2(0, TR_vecEndPos, vHit)
+	if (vHit[2] <= vOrigin[2] + 0.01)
+		return false
+
+	xs_vec_copy(vHit, vOrigin)
+	engfunc(EngFunc_SetOrigin, iFake, vOrigin)
+	set_entvar(iFake, var_groundentity, iGround)
+	return true
+}
+
+// The engine's corner checks only see world brushes. Keep contact with solid
+// platforms while walking across them, without cancelling a real jump or fall.
+bool:fake_on_platform(iOwner, iFake, const Float:vOrigin[3])
+{
+	new Float:vEnd[3], Float:vNormal[3]
+	xs_vec_copy(vOrigin, vEnd)
+	vEnd[2] -= 2.0
+	new iHull = Player[iOwner][FakeDucked] ? HULL_HEAD : HULL_HUMAN
+	engfunc(EngFunc_TraceHull, vOrigin, vEnd, DONT_IGNORE_MONSTERS, iHull, iFake, 0)
+	new iGround = get_tr2(0, TR_pHit)
+	get_tr2(0, TR_vecPlaneNormal, vNormal)
+	if (iGround <= 0 || get_tr2(0, TR_StartSolid) || vNormal[2] < 0.7)
+		return false
+
+	set_entvar(iFake, var_groundentity, iGround)
+	return true
+}
+
+public fakeplayer_update(iFake)
+{
+	new iOwner = get_entvar(iFake, var_fakeowner)
+	if (!(1 <= iOwner <= MaxClients) || Player[iOwner][FakeSkeleton] != iFake)
+		return
+
+	new Float:fNow = get_gametime()
+	if (fNow >= get_entvar(iFake, var_fake_expiry) || !Player[iOwner][IsAlive])
+	{
+		fake_remove(iOwner)
+		return
+	}
+
+	new Float:vOrigin[3], Float:vVelocity[3]
+	get_entvar(iFake, var_origin, vOrigin)
+	get_entvar(iFake, var_velocity, vVelocity)
+	new Float:fDistance = xs_vec_distance_2d(vOrigin, PlayerF[iOwner][FakeLastOrigin])
+	new Float:fDelta = fNow - PlayerF[iOwner][FakeLastTime]
+	PlayerF[iOwner][FakeLastTime] = fNow
+
+	new iFlags = get_entvar(iFake, var_flags)
+	new bool:bGround = (iFlags & FL_ONGROUND) != 0
+	if (!bGround && vVelocity[2] == 0.0 && !PlayerF[iOwner][FakeSolidDelay] && fake_on_platform(iOwner, iFake, vOrigin))
+	{
+		iFlags |= FL_ONGROUND
+		set_entvar(iFake, var_flags, iFlags)
+		bGround = true
+	}
+
+	if (bGround && fDelta <= 0.05 && !PlayerF[iOwner][FakeSolidDelay] && fNow >= PlayerF[iOwner][FakeStepCheck]
+		&& fDistance + 0.01 < xs_vec_len_2d(PlayerF[iOwner][FakeVelocity]) * fDelta * 0.75)
+	{
+		if (fake_step_up(iOwner, iFake, fDelta, vOrigin))
+			fDistance = xs_vec_distance_2d(vOrigin, PlayerF[iOwner][FakeLastOrigin])
+		else
+			PlayerF[iOwner][FakeStepCheck] = fNow + 0.08
+	}
+	xs_vec_copy(vOrigin, PlayerF[iOwner][FakeLastOrigin])
+
+	new bool:bFollow = Player[iOwner][FakeMode] == MODE_FOLLOW
+	new bool:bWasMoving = xs_vec_len_2d(PlayerF[iOwner][FakeVelocity]) > 1.0
+	new Float:fGravity = GRAVITY
+	if (bFollow)
+	{
+		fGravity = get_entvar(iOwner, var_gravity)
+		if (fGravity <= 0.0)
+			fGravity = 1.0
+
+		new Float:fPreviousZ = PlayerF[iOwner][FakeVelocity][2]
+		fake_capture(iOwner, iFake, fNow)
+		fake_duck(iOwner, iFake, bGround)
+
+		// Copy takeoff once. The clone has its own floor, ceiling and landing time.
+		new Float:fVertical = PlayerF[iOwner][FakeVelocity][2]
+		if (get_entvar(iOwner, var_movetype) == MOVETYPE_FLY || get_entvar(iOwner, var_waterlevel) >= 2)
+		{
+			vVelocity[2] = fVertical
+			fGravity = 0.000001
+		}
+		else if (bGround && fPreviousZ <= 0.0 && fVertical > 0.0 && !(get_entvar(iOwner, var_flags) & FL_ONGROUND))
+		{
+			// PM already integrated one tick. PUSHSTEP applies a full tick before moving.
+			new Float:fTick = floatmin(fDelta, 0.025)
+			vVelocity[2] = fVertical + 1.5 * fTick * fGravity * get_pcvar_float(g_pGravity)
+		}
+
+		if (bGround && vVelocity[2] > 0.0)
+		{
+			set_entvar(iFake, var_flags, iFlags & ~FL_ONGROUND)
+			set_entvar(iFake, var_groundentity, 0)
+		}
+	}
+
+	if (PlayerF[iOwner][FakeSolidDelay] && fNow >= PlayerF[iOwner][FakeSolidDelay])
+	{
+		get_entvar(iFake, var_origin, vOrigin)
+		if (shadow_is_hull_vacant(vOrigin, Player[iOwner][FakeDucked] ? HULL_HEAD : HULL_HUMAN, iFake))
+		{
+			set_entvar(iFake, var_solid, SOLID_BBOX)
+			engfunc(EngFunc_SetOrigin, iFake, vOrigin)
+			PlayerF[iOwner][FakeSolidDelay] = 0.0
+		}
+		else
+			PlayerF[iOwner][FakeSolidDelay] = fNow + 0.1
+	}
+
+	vVelocity[0] = PlayerF[iOwner][FakeVelocity][0]
+	vVelocity[1] = PlayerF[iOwner][FakeVelocity][1]
+	// Player movement already applied ground friction. PUSHSTEP resets it each tick.
+	set_entvar(iFake, var_friction, 0.0)
+	set_entvar(iFake, var_gravity, fGravity)
+	set_entvar(iFake, var_velocity, vVelocity)
+	fake_animate(iOwner, iFake, fNow, fDelta, fDistance, bFollow, bWasMoving)
+	set_entvar(iFake, var_nextthink, fNow + 0.001)
+}
+
+fake_animate(iOwner, iFake, Float:fNow, Float:fDelta, Float:fDistance, bool:bSync, bool:bWasMoving = false)
+{
+	new iGait = Player[iOwner][FakeGait]
+	new bool:bDuck = Player[iOwner][FakeDucked]
+	new bool:bMoving = xs_vec_len_2d(PlayerF[iOwner][FakeVelocity]) > 1.0 && (!bWasMoving || fDistance > fDelta)
+
+	if (get_entvar(iFake, var_waterlevel) >= 2)
+		iGait = bMoving ? PLAYER_SEQ_SWIM : PLAYER_SEQ_TREADWATER
+	else if (!(get_entvar(iFake, var_flags) & FL_ONGROUND))
+		iGait = bDuck ? PLAYER_SEQ_JUMP_CROUCH : PLAYER_SEQ_JUMP
+	else if (!bMoving)
+		iGait = bDuck ? PLAYER_SEQ_IDLE_CROUCH : PLAYER_SEQ_IDLE
+	else if (bDuck)
+		iGait = PLAYER_SEQ_RUN_CROUCH
+	else if (iGait != PLAYER_SEQ_WALK && iGait != PLAYER_SEQ_RUN)
+		iGait = xs_vec_len_2d(PlayerF[iOwner][FakeVelocity]) > 135.0 ? PLAYER_SEQ_RUN : PLAYER_SEQ_WALK
+
+	if (iGait == PLAYER_SEQ_RUN)
+	{
+		PlayerF[iOwner][FakeStepDistance] += fDistance
+		if (PlayerF[iOwner][FakeStepDistance] >= 78.0)
+		{
+			PlayerF[iOwner][FakeStepDistance] = 0.0
+			emit_sound(iFake, CHAN_BODY, STEP_SOUNDS[random(sizeof STEP_SOUNDS)], 1.0, ATTN_IDLE, 0, PITCH_NORM)
+		}
+	}
+	else
+		PlayerF[iOwner][FakeStepDistance] = 0.0
+
+	// m_flGaitframe is in source frames. Studio entities use a normalized 0..255 frame.
+	new Float:fRate = 1.0
+	if (FAKE_STRIDE[iGait] && fDelta > 0.0)
+		fRate = floatmin(4.0, fDistance / (fDelta * FAKE_STRIDE[iGait] * FAKE_FPS[iGait]) * FAKE_FRAMES[iGait])
+
+	new Float:fFrame = PlayerF[iOwner][FakeFrame]
+	if (bSync && iGait == Player[iOwner][FakeGait])
+		fFrame = Float:get_member(iOwner, m_flGaitframe) * 256.0 / FAKE_FRAMES[iGait]
+	else if (iGait != Player[iOwner][FakeLastGait])
+		fFrame = 0.0
+	else
+	{
+		new Float:fAdvance = fDelta * fRate * FAKE_FPS[iGait] * 256.0 / FAKE_FRAMES[iGait]
+		fFrame += Player[iOwner][FakeBackward] && FAKE_STRIDE[iGait] ? -fAdvance : fAdvance
+	}
+
+	if (iGait == PLAYER_SEQ_JUMP || iGait == PLAYER_SEQ_JUMP_CROUCH)
+		fFrame = floatmin(fFrame, 255.0)
+	else if (fFrame >= 256.0 || fFrame < 0.0)
+		fFrame -= floatround(fFrame / 256.0, floatround_floor) * 256.0
+	PlayerF[iOwner][FakeFrame] = fFrame
+	Player[iOwner][FakeLastGait] = iGait
+
+	new bool:bAttack = PlayerF[iOwner][FakeAttackEnd] > fNow
+	new iYaw = Player[iOwner][FakeYaw], iPitch = Player[iOwner][FakePitch], iSeq
+	if (bAttack)
+	{
+		fFrame = floatclamp(256.0 - (PlayerF[iOwner][FakeAttackEnd] - fNow) * FAKE_ATTACK_RATE, 0.0, 255.0)
+		fRate = 1.0
+	}
+
+	if (g_bMimicModel)
+	{
+		// Four adjacent yaw/pitch quadrants for each gait, then four for its slash.
+		iSeq = (iGait - 1) * 8 + (bAttack ? 4 : 0)
+		if (bAttack && iGait <= PLAYER_SEQ_JUMP_CROUCH)
+		{
+			// A swing can outlive a change of stance. Keep the original arm sequence.
+			new bool:bOtherStance = Player[iOwner][FakeSlashDucked] != bDuck
+			if (iGait >= PLAYER_SEQ_WALK)
+			{
+				// One byte indexes 16 arm keys x 16 leg phases. No auto-advance
+				// between cells. Switch banks every 16 keys of the 41-frame slash.
+				new iKey = floatround(fFrame * 40.0 / 256.0)
+				new iBank = iKey / 16
+				new iMove = iGait - PLAYER_SEQ_WALK
+				if (bOtherStance)
+					iSeq = 120 + iMove * 12 + iBank * 4
+				else if (iBank)
+					iSeq = 72 + iMove * 8 + (iBank - 1) * 4
+
+				new Float:fLegFrames = iGait >= PLAYER_SEQ_JUMP ? 15.0 : 16.0
+				new iPhase = floatround(PlayerF[iOwner][FakeFrame] * fLegFrames / 256.0) % 16
+				fFrame = float((iKey % 16) * 16 + iPhase)
+				fRate = 0.0
+			}
+			else if (bOtherStance)
+				iSeq = 112 + (iGait - 1) * 4
+		}
+		iSeq += (iPitch >> 7) * 2 + (iYaw >> 7)
+		set_entvar(iFake, var_blending, (iPitch & 127) * 2, 1)
+	}
+	else if (iGait <= PLAYER_SEQ_RUN_CROUCH)
+		iSeq = (iGait - 1) * 2 + (bAttack ? 10 : 0) + (iYaw >> 7)
+	else
+	{
+		iSeq = 22 + (iYaw >> 7)
+		fFrame = PlayerF[iOwner][FakeFrame]
+		fRate = 1.0
+	}
+
+	set_entvar(iFake, var_blending, (iYaw & 127) * 2, 0)
+	set_entvar(iFake, var_sequence, iSeq)
+	set_entvar(iFake, var_frame, floatclamp(fFrame, 0.0, 255.0))
+	set_entvar(iFake, var_framerate, fRate)
+	set_entvar(iFake, var_animtime, fNow)
 }
 
 new const Float:fUnstuckSize[][3] = {
